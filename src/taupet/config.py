@@ -1,0 +1,31 @@
+"""Paths to the source data and to the derived-data folder.
+
+The repository holds code only. Anything derived from participant data (caches, splits,
+per-scan tables) goes to the derived folder, which lives outside the repository because
+those files contain participant IDs and paths that reveal them.
+
+Override the derived folder with the environment variable ``TAUPET_DERIVED_DIR``.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+COHORT_ROOTS: dict[str, Path] = {
+    "ADNI": Path("/lustre/groups/iml/data/brain/ADNI/dataset"),
+    "A4": Path("/lustre/groups/iml/data/brain/A4"),
+}
+A4_TABLE = COHORT_ROOTS["A4"] / "A4_DF_22_11_2024.csv"
+
+DEFAULT_DERIVED_DIR = Path("/lustre/groups/iml/projects/emily/tau-pet-quant/derived")
+
+
+def derived_dir() -> Path:
+    """Folder for cached, participant-level outputs. Fails clearly if it is missing."""
+    path = Path(os.environ.get("TAUPET_DERIVED_DIR", DEFAULT_DERIVED_DIR))
+    if not path.is_dir():
+        raise FileNotFoundError(
+            f"Derived-data folder not found: {path}. Create it or set TAUPET_DERIVED_DIR."
+        )
+    return path

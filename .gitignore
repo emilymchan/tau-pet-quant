@@ -1,0 +1,19 @@
+# Editor / workspace
+*.code-workspace
+.vscode/
+
+# Python build and cache files
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Participant-level data never belongs in the repo (see CLAUDE.md); derived files live in TAUPET_DERIVED_DIR
+*.nii
+*.nii.gz
+*.parquet
