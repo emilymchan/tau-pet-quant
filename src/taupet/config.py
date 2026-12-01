@@ -17,7 +17,9 @@ COHORT_ROOTS: dict[str, Path] = {
     "A4": Path("/lustre/groups/iml/data/brain/A4"),
 }
 A4_TABLE = COHORT_ROOTS["A4"] / "A4_DF_22_11_2024.csv"
-ADNI_TABLE = Path("/lustre/groups/iml/data/brain/ADNI/metadata/ADNI_DF_11_2022_09_02_2024_interim.xlsx")
+ADNI_METADATA = Path("/lustre/groups/iml/data/brain/ADNI/metadata")
+ADNI_TABLE = ADNI_METADATA / "ADNI_DF_11_2022_09_02_2024_interim.xlsx"
+ADNI_MOCA = ADNI_METADATA / "MOCA_17Mar2025.csv"  # not in ADNI_TABLE
 
 DEFAULT_DERIVED_DIR = Path("/lustre/groups/iml/projects/emily/tau-pet-quant/derived")
 

@@ -18,6 +18,7 @@ from taupet.reporting import norm
 ID_COL = "ID"
 TAU_DATE = "EXAMDATE_tau"
 TAU_FUP = "tau_fup_yrs"  # A4 only
+T1_COL = "tau_matching_anat"
 DK_PREFIX = "tau.SUVR.DK."
 WEEKS_PER_YEAR = 365.25 / 7
 
@@ -34,6 +35,38 @@ def tau_scans(table: pd.DataFrame) -> pd.DataFrame:
     tau = table[table[dk].notna().any(axis=1)].drop_duplicates([ID_COL, TAU_DATE]).copy()
     tau[TAU_DATE] = pd.to_datetime(tau[TAU_DATE], errors="coerce")
     return tau.sort_values([ID_COL, TAU_DATE])
+
+
+def t1_matching(tau: pd.DataFrame) -> dict[str, int]:
+    """Among participants with repeat tau scans: one T1 for all scans, or a new T1 per scan?"""
+    n_scans = tau.groupby(ID_COL).size()
+    n_t1 = tau.groupby(ID_COL)[T1_COL].nunique()[n_scans > 1]
+    n_scans = n_scans[n_scans > 1]
+    return {
+        "participants with >=2 scans": len(n_scans),
+        "one T1 for all scans": int((n_t1 == 1).sum()),
+        "one T1 per scan": int((n_t1 == n_scans).sum()),
+        "in between": int(((n_t1 > 1) & (n_t1 < n_scans)).sum()),
+    }
+
+
+def composite_definitions(tau: pd.DataFrame) -> dict[str, tuple[dict[str, float], float]]:
+    """Recover each table composite as weights on the DK regions by least squares.
+    Returns, per composite, the regions with non-zero weight and the largest absolute residual
+    (about 0 for an exact linear formula such as an unweighted mean)."""
+    dk = [c for c in tau.columns if c.startswith(DK_PREFIX)]
+    composites = [c for c in dk if any(k in c for k in ("braak", "meta", "mean"))]
+    regions = [c for c in dk if c not in composites and tau[c].notna().any()]
+    complete = tau.dropna(subset=regions + composites)
+    X = complete[regions].to_numpy(float)
+    definitions = {}
+    for composite in composites:
+        y = complete[composite].to_numpy(float)
+        weights, *_ = np.linalg.lstsq(X, y, rcond=None)
+        used = {r.removeprefix(DK_PREFIX): round(float(w), 3)
+                for r, w in zip(regions, weights) if abs(w) > 0.01}
+        definitions[composite.removeprefix(DK_PREFIX)] = (used, float(np.abs(y - X @ weights).max()))
+    return definitions
 
 
 def match_ids(table_ids: list[str], folder_labels: list[str]) -> dict[str, str]:
