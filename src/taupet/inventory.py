@@ -11,7 +11,9 @@ are CSVs in ``label_INFCER/``.
 
 from __future__ import annotations
 
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -21,6 +23,7 @@ import pandas as pd
 from taupet.config import COHORT_ROOTS, derived_dir
 
 TRACER_DIR = "pet-AV1451"
+N_THREADS = 16
 _RAW = re.compile(r"^sub-[^_]+_ses-[^_]+_pet-AV1451\.nii(\.gz)?$", re.IGNORECASE)
 _SUVR_NATIVE = re.compile(
     r"^sub-[^_]+_ses-[^_]+_pet-AV1451_flirtT1reg_INFCER_SUVR\.nii(\.gz)?$", re.IGNORECASE
@@ -108,7 +111,10 @@ def scan_record(scan: Path, cohort: str, read_header: bool = True) -> dict:
 def build_scan_table(cohort: str, root: Path | None = None, read_header: bool = True) -> pd.DataFrame:
     root = root or COHORT_ROOTS[cohort]
     scans = sorted(p for p in root.glob(f"sub-*/{TRACER_DIR}/ses-*") if p.is_dir())
-    table = pd.DataFrame([scan_record(s, cohort, read_header) for s in scans])
+    # Threads, because the time is spent waiting on lustre, not computing.
+    with ThreadPoolExecutor(max_workers=N_THREADS) as pool:
+        records = list(pool.map(lambda s: scan_record(s, cohort, read_header), scans))
+    table = pd.DataFrame(records)
     table["session_date"] = pd.to_datetime(table["session_date"])
     return table
 
@@ -128,14 +134,19 @@ def load_scan_table(cohort: str, rebuild: bool = False) -> pd.DataFrame:
 
 
 def build_file_table(scans: pd.DataFrame) -> pd.DataFrame:
-    """One row per file below each session folder: scan_dir and path relative to it."""
-    rows = [
-        {"scan_dir": scan_dir, "relative_path": str(path.relative_to(scan_dir))}
-        for scan_dir in scans["scan_dir"]
-        for path in Path(scan_dir).rglob("*")
-        if path.is_file()
-    ]
-    return pd.DataFrame(rows)
+    """One row per file below each session folder: scan_dir and path relative to it.
+    os.walk takes file types from the directory listing, avoiding one stat call per file."""
+
+    def list_files(scan_dir: str) -> list[dict]:
+        return [
+            {"scan_dir": scan_dir, "relative_path": os.path.relpath(os.path.join(folder, name), scan_dir)}
+            for folder, _, names in os.walk(scan_dir)
+            for name in names
+        ]
+
+    with ThreadPoolExecutor(max_workers=N_THREADS) as pool:
+        per_scan = pool.map(list_files, scans["scan_dir"])
+    return pd.DataFrame([row for rows in per_scan for row in rows])
 
 
 def load_file_table(cohort: str, rebuild: bool = False) -> pd.DataFrame:

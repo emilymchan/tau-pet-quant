@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from taupet.a4 import link_to_scans, match_ids
+from taupet.tables import compare_with_csvs, link_to_scans, match_ids
 from taupet.inventory import build_scan_table, dk_csv_variant
 from taupet.reporting import ID_LEAK_PATTERN, mask_ids
 
@@ -59,3 +59,17 @@ def test_link_to_scans():
     linked = link_to_scans(tau, scans)
     assert list(linked["link_method"]) == ["exact date", "date not found", "no scan folder"]
     assert linked.loc[0, "scan_dir"] == "s1"
+
+
+def test_compare_with_csvs_skips_empty_regions(tmp_path):
+    csv = tmp_path / "dk.csv"
+    csv.write_text("names,lentorhinal,rentorhinal,lcorpuscallosum\nx,1.1,1.3,1.0\n")
+    linked = pd.DataFrame({
+        "scan_dir": ["s1"],
+        "tau.SUVR.DK.lentorhinal": [1.1],
+        "tau.SUVR.DK.rentorhinal": [1.5],
+        "tau.SUVR.DK.lcorpuscallosum": [None],  # empty in the table, as in ADNI
+    })
+    result = compare_with_csvs(linked, pd.DataFrame({"scan_dir": ["s1"], "dk_csv": [str(csv)]}))
+    assert result.loc[0, "n_regions"] == 2
+    assert abs(result.loc[0, "max_diff"] - 0.2) < 1e-9
