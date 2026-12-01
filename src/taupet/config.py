@@ -10,7 +10,10 @@ Override the derived folder with the environment variable ``TAUPET_DERIVED_DIR``
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
+
+import pandas as pd
 
 COHORT_ROOTS: dict[str, Path] = {
     "ADNI": Path("/lustre/groups/iml/data/brain/ADNI/dataset"),
@@ -22,6 +25,16 @@ ADNI_TABLE = ADNI_METADATA / "ADNI_DF_11_2022_09_02_2024_interim.xlsx"
 ADNI_MOCA = ADNI_METADATA / "MOCA_17Mar2025.csv"  # not in ADNI_TABLE
 
 DEFAULT_DERIVED_DIR = Path("/lustre/groups/iml/projects/emily/tau-pet-quant/derived")
+
+
+def cached_parquet(name: str, build: Callable[[], pd.DataFrame], rebuild: bool = False) -> pd.DataFrame:
+    """Read ``<derived_dir>/<name>.parquet``, or build it with ``build()`` and save it first."""
+    path = derived_dir() / f"{name}.parquet"
+    if path.exists() and not rebuild:
+        return pd.read_parquet(path)
+    table = build()
+    table.to_parquet(path, index=False)
+    return table
 
 
 def derived_dir() -> Path:

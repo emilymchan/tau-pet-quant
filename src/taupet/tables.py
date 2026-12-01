@@ -50,13 +50,19 @@ def t1_matching(tau: pd.DataFrame) -> dict[str, int]:
     }
 
 
+def dk_columns(table: pd.DataFrame) -> tuple[list[str], list[str]]:
+    """The table's DK region columns that hold values, and its composite columns."""
+    dk = [c for c in table.columns if c.startswith(DK_PREFIX)]
+    composites = [c for c in dk if any(k in c for k in ("braak", "meta", "mean"))]
+    regions = [c for c in dk if c not in composites and table[c].notna().any()]
+    return regions, composites
+
+
 def composite_definitions(tau: pd.DataFrame) -> dict[str, tuple[dict[str, float], float]]:
     """Recover each table composite as weights on the DK regions by least squares.
     Returns, per composite, the regions with non-zero weight and the largest absolute residual
     (about 0 for an exact linear formula such as an unweighted mean)."""
-    dk = [c for c in tau.columns if c.startswith(DK_PREFIX)]
-    composites = [c for c in dk if any(k in c for k in ("braak", "meta", "mean"))]
-    regions = [c for c in dk if c not in composites and tau[c].notna().any()]
+    regions, composites = dk_columns(tau)
     complete = tau.dropna(subset=regions + composites)
     X = complete[regions].to_numpy(float)
     definitions = {}

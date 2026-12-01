@@ -20,7 +20,7 @@ from pathlib import Path
 import nibabel as nib
 import pandas as pd
 
-from taupet.config import COHORT_ROOTS, derived_dir
+from taupet.config import COHORT_ROOTS, cached_parquet
 
 TRACER_DIR = "pet-AV1451"
 N_THREADS = 16
@@ -119,18 +119,9 @@ def build_scan_table(cohort: str, root: Path | None = None, read_header: bool = 
     return table
 
 
-def scan_table_path(cohort: str) -> Path:
-    return derived_dir() / f"scan_table_{cohort}.parquet"
-
-
 def load_scan_table(cohort: str, rebuild: bool = False) -> pd.DataFrame:
     """Cached scan table; built (minutes) on first call or when ``rebuild=True``."""
-    path = scan_table_path(cohort)
-    if path.exists() and not rebuild:
-        return pd.read_parquet(path)
-    table = build_scan_table(cohort)
-    table.to_parquet(path, index=False)
-    return table
+    return cached_parquet(f"scan_table_{cohort}", lambda: build_scan_table(cohort), rebuild)
 
 
 def build_file_table(scans: pd.DataFrame) -> pd.DataFrame:
@@ -151,12 +142,7 @@ def build_file_table(scans: pd.DataFrame) -> pd.DataFrame:
 
 def load_file_table(cohort: str, rebuild: bool = False) -> pd.DataFrame:
     """Cached file listing (a few minutes to build): lets notebooks count file kinds quickly."""
-    path = derived_dir() / f"file_table_{cohort}.parquet"
-    if path.exists() and not rebuild:
-        return pd.read_parquet(path)
-    table = build_file_table(load_scan_table(cohort))
-    table.to_parquet(path, index=False)
-    return table
+    return cached_parquet(f"file_table_{cohort}", lambda: build_file_table(load_scan_table(cohort)), rebuild)
 
 
 def read_dk_csv(path: str | Path) -> dict[str, float]:

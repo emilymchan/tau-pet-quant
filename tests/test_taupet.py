@@ -7,6 +7,7 @@ import pandas as pd
 from taupet.tables import compare_with_csvs, link_to_scans, match_ids
 from taupet.inventory import build_scan_table, dk_csv_variant
 from taupet.reporting import ID_LEAK_PATTERN, mask_ids
+from taupet.targets import COMPOSITES, add_composites, build_targets
 
 
 def test_mask_ids_covers_both_spellings():
@@ -73,3 +74,41 @@ def test_compare_with_csvs_skips_empty_regions(tmp_path):
     result = compare_with_csvs(linked, pd.DataFrame({"scan_dir": ["s1"], "dk_csv": [str(csv)]}))
     assert result.loc[0, "n_regions"] == 2
     assert abs(result.loc[0, "max_diff"] - 0.2) < 1e-9
+
+
+def test_composites_match_pipeline_definitions_with_braak3_fixed():
+    sizes = {name: len(set(regions)) for name, regions in COMPOSITES.items()}
+    assert sizes == {"braak1": 2, "braak3": 6, "braak4": 16, "braak5": 34, "braak6": 10,
+                     "braak34": 22, "braak56": 44, "temporal_meta": 8}
+    assert {"lfusiform", "rfusiform"} <= set(COMPOSITES["braak3"])
+    frame = pd.DataFrame({r: [1.0] for r in set().union(*COMPOSITES.values())}).assign(lfusiform=4.0)
+    assert add_composites(frame).loc[0, "braak3"] == 1.5  # (4 + 5 x 1) / 6
+
+
+def test_build_targets_flags(tmp_path, monkeypatch):
+    import nibabel as nib
+    import numpy as np
+
+    import taupet.config
+    import taupet.tables
+
+    monkeypatch.setenv("TAUPET_DERIVED_DIR", str(tmp_path))
+    monkeypatch.setitem(taupet.config.COHORT_ROOTS, "ADNI", tmp_path / "ADNI")
+    monkeypatch.setattr(taupet.tables, "ADNI_TABLE", tmp_path / "table.xlsx")
+    regions = sorted(set().union(*COMPOSITES.values()))
+    rows = []
+    for k, (gap, table_offset) in enumerate([(0.1, 0.0), (1.5, 0.0), (0.2, 0.5)]):  # ok, T1 gap, mismatch
+        scan = _make_scan(tmp_path / "ADNI", f"00{k}", "2018-01-01")
+        for path in scan.glob("*.nii.gz"):
+            nib.save(nib.Nifti1Image(np.zeros((2, 2, 2), np.float32), np.eye(4)), path)
+        csv = next(scan.glob("label_INFCER/*.csv"))
+        csv.write_text("names," + ",".join(regions) + "\nx," + ",".join(["1.0"] * len(regions)) + "\n")
+        rows.append({"ID": f"00{k}", "EXAMDATE_tau": "2018-01-01", "time.betw.tau.vs.anat.in.yrs": gap,
+                     **{f"tau.SUVR.DK.{r}": 1.0 + table_offset for r in regions}})
+    pd.DataFrame(rows).to_excel(tmp_path / "table.xlsx", index=False)
+
+    targets = build_targets("ADNI")
+    assert list(targets["t1_gap_over_1y"]) == [False, True, False]
+    assert list(targets["csv_mismatch"]) == [False, False, True]
+    assert list(targets["include"]) == [True, False, False]
+    assert targets.loc[0, "braak3"] == 1.0
