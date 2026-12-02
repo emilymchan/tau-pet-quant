@@ -2,12 +2,14 @@
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from taupet.tables import compare_with_csvs, link_to_scans, match_ids
 from taupet.inventory import build_scan_table, dk_csv_variant
+from taupet.positivity import a4_groups, matched_threshold, mixture_threshold, reference_threshold
 from taupet.reporting import ID_LEAK_PATTERN, mask_ids
 from taupet.splits import assign_split
+from taupet.tables import compare_with_csvs, link_to_scans, match_ids
 from taupet.targets import COMPOSITES, add_composites, build_targets
 
 
@@ -104,7 +106,7 @@ def test_build_targets_flags(tmp_path, monkeypatch):
             nib.save(nib.Nifti1Image(np.zeros((2, 2, 2), np.float32), np.eye(4)), path)
         csv = next(scan.glob("label_INFCER/*.csv"))
         csv.write_text("names," + ",".join(regions) + "\nx," + ",".join(["1.0"] * len(regions)) + "\n")
-        rows.append({"ID": f"00{k}", "EXAMDATE_tau": "2018-01-01", "time.betw.tau.vs.anat.in.yrs": gap,
+        rows.append({"ID": f"00{k}", "EXAMDATE_tau": "2018-01-01", "time.betw.tau.vs.anat.in.yrs": gap, "tau.SUVR.Schaefer200.global": 1.1,
                      **{f"tau.SUVR.DK.{r}": 1.0 + table_offset for r in regions}})
     pd.DataFrame(rows).to_excel(tmp_path / "table.xlsx", index=False)
 
@@ -132,3 +134,22 @@ def test_csv_tables_keep_ids_dates_and_flags(tmp_path, monkeypatch):
     loaded = cached_table("t.csv", lambda: table)
     assert loaded.loc[0, "ID"] == "0021"
     assert loaded["scan_date"].dtype.kind == "M" and loaded["include"].dtype == bool
+
+
+def test_a4_groups():
+    rows = [("A", 1.1), ("A", 1.2), ("B", 1.1), ("B", 1.4), ("C", 1.5), ("C", 1.6), ("D", 1.0)]
+    targets = pd.DataFrame(rows, columns=["ID", "schaefer_global"]).assign(
+        scan_date=lambda t: pd.to_datetime("2018-01-01") + pd.to_timedelta(t.groupby("ID").cumcount() * 365, "D"),
+        include=True)
+    assert a4_groups(targets, 1.3, "schaefer_global").to_dict() == {"A": "stable negative", "B": "converter",
+                                            "C": "positive at baseline", "D": "single scan"}
+
+
+def test_thresholds_on_clear_data():
+    rng = np.random.default_rng(0)
+    low, high = rng.normal(1.1, 0.05, 500), rng.normal(1.8, 0.1, 200)
+    values = pd.Series(np.concatenate([low, high]))
+    assert 1.15 < reference_threshold(pd.Series(low)) < 1.25
+    assert 1.2 < mixture_threshold(values) < 1.6
+    positive = values > 1.45
+    assert ((values >= matched_threshold(values, positive)) == positive).all()

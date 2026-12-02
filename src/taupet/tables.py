@@ -58,6 +58,14 @@ def dk_columns(table: pd.DataFrame) -> tuple[list[str], list[str]]:
     return regions, composites
 
 
+def schaefer_global_column(table: pd.DataFrame) -> str:
+    """The pipeline's global Schaefer tau SUVR (the lab's positivity measure, cut-off 1.3)."""
+    matches = [c for c in table.columns if c.startswith("tau.SUVR.Schaefer") and "global" in c]
+    if len(matches) != 1:
+        raise KeyError(f"Expected one global Schaefer tau column, found {matches}")
+    return matches[0]
+
+
 def composite_definitions(tau: pd.DataFrame) -> dict[str, tuple[dict[str, float], float]]:
     """Recover each table composite as weights on the DK regions by least squares.
     Returns, per composite, the regions with non-zero weight and the largest absolute residual

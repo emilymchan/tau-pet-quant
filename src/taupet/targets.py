@@ -58,12 +58,14 @@ def build_targets(cohort: str) -> pd.DataFrame:
                     .merge(scans[["scan_dir", "raw_path"]], on="scan_dir"))
 
     regions, pipeline_composites = tables.dk_columns(tau)
-    optional = [c for c in ("RID", "DX") if c in linked]  # ADNI only: MoCA link, diagnosis at the scan
+    # RID and DX exist in ADNI only (RID links MoCA; DX is the diagnosis at the scan)
+    optional = [c for c in ("RID", "DX", "amyloid_status") if c in linked]
     keys = [tables.ID_COL, *optional, "subject", "scan_dir", "raw_path"]
     targets = pd.concat([
         linked[keys],
         linked[tables.TAU_DATE].rename("scan_date"),
         linked[T1_GAP].astype(float).rename("t1_gap_years"),
+        linked[tables.schaefer_global_column(tau)].astype(float).rename("schaefer_global"),
         linked[regions].astype(float).rename(columns=lambda c: c.removeprefix(tables.DK_PREFIX)),
     ], axis=1)
     targets = add_composites(targets)
