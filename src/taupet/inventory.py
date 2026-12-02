@@ -20,7 +20,7 @@ from pathlib import Path
 import nibabel as nib
 import pandas as pd
 
-from taupet.config import COHORT_ROOTS, cached_parquet
+from taupet.config import COHORT_ROOTS, cached_table
 
 TRACER_DIR = "pet-AV1451"
 N_THREADS = 16
@@ -121,7 +121,7 @@ def build_scan_table(cohort: str, root: Path | None = None, read_header: bool = 
 
 def load_scan_table(cohort: str, rebuild: bool = False) -> pd.DataFrame:
     """Cached scan table; built (minutes) on first call or when ``rebuild=True``."""
-    return cached_parquet(f"scan_table_{cohort}", lambda: build_scan_table(cohort), rebuild)
+    return cached_table(f"scan_table_{cohort}.parquet", lambda: build_scan_table(cohort), rebuild)
 
 
 def build_file_table(scans: pd.DataFrame) -> pd.DataFrame:
@@ -142,7 +142,7 @@ def build_file_table(scans: pd.DataFrame) -> pd.DataFrame:
 
 def load_file_table(cohort: str, rebuild: bool = False) -> pd.DataFrame:
     """Cached file listing (a few minutes to build): lets notebooks count file kinds quickly."""
-    return cached_parquet(f"file_table_{cohort}", lambda: build_file_table(load_scan_table(cohort)), rebuild)
+    return cached_table(f"file_table_{cohort}.parquet", lambda: build_file_table(load_scan_table(cohort)), rebuild)
 
 
 def read_dk_csv(path: str | Path) -> dict[str, float]:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import pandas as pd
 
 from taupet import tables
-from taupet.config import cached_parquet
+from taupet.config import cached_table
 from taupet.inventory import load_scan_table
 
 T1_GAP = "time.betw.tau.vs.anat.in.yrs"
@@ -58,7 +58,8 @@ def build_targets(cohort: str) -> pd.DataFrame:
                     .merge(scans[["scan_dir", "raw_path"]], on="scan_dir"))
 
     regions, pipeline_composites = tables.dk_columns(tau)
-    keys = [tables.ID_COL] + (["RID"] if "RID" in linked else []) + ["subject", "scan_dir", "raw_path"]
+    optional = [c for c in ("RID", "DX") if c in linked]  # ADNI only: MoCA link, diagnosis at the scan
+    keys = [tables.ID_COL, *optional, "subject", "scan_dir", "raw_path"]
     targets = pd.concat([
         linked[keys],
         linked[tables.TAU_DATE].rename("scan_date"),
@@ -78,4 +79,4 @@ def build_targets(cohort: str) -> pd.DataFrame:
 
 def load_targets(cohort: str, rebuild: bool = False) -> pd.DataFrame:
     """Cached target table; building reads the cohort table and every linked DK CSV (minutes)."""
-    return cached_parquet(f"targets_{cohort}", lambda: build_targets(cohort), rebuild)
+    return cached_table(f"targets_{cohort}.csv", lambda: build_targets(cohort), rebuild)

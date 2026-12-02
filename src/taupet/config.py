@@ -27,13 +27,31 @@ ADNI_MOCA = ADNI_METADATA / "MOCA_17Mar2025.csv"  # not in ADNI_TABLE
 DEFAULT_DERIVED_DIR = Path("/lustre/groups/iml/projects/emily/tau-pet-quant/derived")
 
 
-def cached_parquet(name: str, build: Callable[[], pd.DataFrame], rebuild: bool = False) -> pd.DataFrame:
-    """Read ``<derived_dir>/<name>.parquet``, or build it with ``build()`` and save it first."""
-    path = derived_dir() / f"{name}.parquet"
-    if path.exists() and not rebuild:
+def cached_table(filename: str, build: Callable[[], pd.DataFrame], rebuild: bool = False) -> pd.DataFrame:
+    """Load a table from the derived folder. If it doesn't exist yet (or rebuild=True),
+    make it with build() and save it first.
+
+    The file extension picks the format: .parquet for large internal caches, .csv for tables
+    people may want to open themselves (targets, split).
+    """
+    path = derived_dir() / filename
+    if rebuild or not path.exists():
+        table = build()
+        if path.suffix == ".csv":
+            table.to_csv(path, index=False)
+        else:
+            table.to_parquet(path, index=False)
+    return read_table(path)
+
+
+def read_table(path: Path) -> pd.DataFrame:
+    """Read a saved table. For CSV, keep IDs as text (so '0021' stays '0021') and turn
+    columns named '*_date' back into dates."""
+    if path.suffix != ".csv":
         return pd.read_parquet(path)
-    table = build()
-    table.to_parquet(path, index=False)
+    table = pd.read_csv(path, dtype={"ID": str})
+    for column in [c for c in table.columns if c.endswith("_date")]:
+        table[column] = pd.to_datetime(table[column])
     return table
 
 

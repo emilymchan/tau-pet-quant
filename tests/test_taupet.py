@@ -7,6 +7,7 @@ import pandas as pd
 from taupet.tables import compare_with_csvs, link_to_scans, match_ids
 from taupet.inventory import build_scan_table, dk_csv_variant
 from taupet.reporting import ID_LEAK_PATTERN, mask_ids
+from taupet.splits import assign_split
 from taupet.targets import COMPOSITES, add_composites, build_targets
 
 
@@ -112,3 +113,22 @@ def test_build_targets_flags(tmp_path, monkeypatch):
     assert list(targets["csv_mismatch"]) == [False, False, True]
     assert list(targets["include"]) == [True, False, False]
     assert targets.loc[0, "braak3"] == 1.0
+
+
+def test_assign_split_is_stratified_and_reproducible():
+    strata = pd.Series(["a"] * 100 + ["b"] * 50, index=[f"P{i}" for i in range(150)])
+    split = assign_split(strata)
+    assert split.index.is_unique and set(split.index) == set(strata.index)
+    assert split.value_counts().to_dict() == {"train": 105, "test": 30, "validation": 15}
+    assert (split[strata == "b"].value_counts() == pd.Series({"train": 35, "test": 10, "validation": 5})).all()
+    assert split.equals(assign_split(strata))
+
+
+def test_csv_tables_keep_ids_dates_and_flags(tmp_path, monkeypatch):
+    from taupet.config import cached_table
+
+    monkeypatch.setenv("TAUPET_DERIVED_DIR", str(tmp_path))
+    table = pd.DataFrame({"ID": ["0021"], "scan_date": pd.to_datetime(["2018-01-01"]), "include": [True]})
+    loaded = cached_table("t.csv", lambda: table)
+    assert loaded.loc[0, "ID"] == "0021"
+    assert loaded["scan_date"].dtype.kind == "M" and loaded["include"].dtype == bool
