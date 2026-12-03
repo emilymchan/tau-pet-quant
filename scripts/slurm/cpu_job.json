@@ -1,0 +1,8 @@
+{
+    "partition": "cpu_p",
+    "qos": "cpu_preemptible",
+    "mem": "8G",
+    "cpus_per_task": 4,
+    "time": "1:00:00",
+    "ntasks": 1
+}

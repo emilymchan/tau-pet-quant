@@ -153,3 +153,34 @@ def test_thresholds_on_clear_data():
     assert 1.2 < mixture_threshold(values) < 1.6
     positive = values > 1.45
     assert ((values >= matched_threshold(values, positive)) == positive).all()
+
+
+def test_harmonise_centres_orients_and_scales(tmp_path):
+    import nibabel as nib
+
+    from taupet.harmonise import BOX_SHAPE, TOP_MARGIN_MM, harmonise
+
+    # LAS image on a 2 mm grid with a spherical "head" off-centre at (20, -10, 5) mm, a long
+    # "neck" below it (as in many A4 scans), and a brighter marker on the head's left side.
+    shape, affine = (100, 100, 130), np.diag([-2.0, 2.0, 2.0, 1.0])
+    affine[:3, 3] = [100.0, -100.0, -200.0]
+    ijk = np.indices(shape).reshape(3, -1).T
+    xyz = nib.affines.apply_affine(affine, ijk)
+    in_head = np.linalg.norm(xyz - [20, -10, 5], axis=1) < 40
+    in_neck = (np.linalg.norm(xyz[:, :2] - [20, -10], axis=1) < 15) & (xyz[:, 2] < -30)
+    data = np.where(in_head | in_neck, 1000.0, 0.0)
+    data[in_head & (xyz[:, 0] < 20 - 25)] = 3000.0
+    path = tmp_path / "pet.nii.gz"
+    nib.save(nib.Nifti1Image(data.reshape(shape).astype(np.float32), affine), path)
+
+    volume, _ = harmonise(path)
+    assert volume.shape == BOX_SHAPE
+    tissue = np.argwhere(volume > 0.5)
+    assert np.allclose(tissue[:, :2].mean(axis=0), (np.array(BOX_SHAPE[:2]) - 1) / 2, atol=1.5)
+    top_k = BOX_SHAPE[2] - 1 - TOP_MARGIN_MM / 1.5
+    assert abs(tissue[:, 2].max() - top_k) <= 1  # top of the head just below the box top
+    head_voxels = (volume > 0.5).sum() * 1.5**3 / 1000  # ml of tissue in the box
+    assert head_voxels > 0.95 * 4 / 3 * np.pi * 40**3 / 1000  # whole head inside, despite the neck
+    marker_i = np.argwhere(volume > 2).mean(axis=0)[0]
+    assert marker_i < (BOX_SHAPE[0] - 1) / 2  # left side stays at low i in RAS
+    assert abs(np.median(volume[volume > 0.1]) - 1) < 0.05
