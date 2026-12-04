@@ -217,3 +217,19 @@ def test_dataset_and_augment_shapes():
     batch = torch.stack([dataset[i][0] for i in range(3)])
     out = augment(batch, torch.Generator().manual_seed(0))
     assert out.shape == batch.shape and torch.isfinite(out).all()
+
+
+def test_model_outputs_and_validation_errors():
+    import torch
+
+    from taupet.data import REGIONS
+    from taupet.models import ResNet18Regressor
+    from taupet.training import validation_errors
+
+    model = ResNet18Regressor(len(REGIONS), channels=(8, 16, 32, 64)).eval()
+    with torch.no_grad():
+        assert model(torch.zeros(2, 1, 32, 32, 24)).shape == (2, 68)
+    true = np.random.default_rng(0).random((5, 68)) + 1
+    assert validation_errors(true, true)["regions"] == 0
+    errors = validation_errors(true + 0.1, true)
+    assert abs(errors["regions"] - 0.1) < 1e-9 and abs(errors["braak3"] - 0.1) < 1e-9
