@@ -184,3 +184,36 @@ def test_harmonise_centres_orients_and_scales(tmp_path):
     marker_i = np.argwhere(volume > 2).mean(axis=0)[0]
     assert marker_i < (BOX_SHAPE[0] - 1) / 2  # left side stays at low i in RAS
     assert abs(np.median(volume[volume > 0.1]) - 1) < 0.05
+
+
+def test_rigid_transform_shifts_and_rotates_in_mm():
+    import torch
+
+    from taupet.data import rigid_transform
+
+    volume = torch.zeros(1, 1, 21, 21, 15)
+    volume[0, 0, 10 + 6, 10, 7] = 1.0  # marker 6 voxels (9 mm) along +x from the centre
+    no_change = rigid_transform(volume, torch.zeros(1, 3), torch.zeros(1, 3))
+    assert torch.allclose(no_change, volume, atol=1e-5)
+
+    def marker(out):
+        return [int(i) for i in torch.nonzero(out[0, 0] > 0.5)[0]]
+
+    assert marker(rigid_transform(volume, torch.zeros(1, 3), torch.tensor([[0.0, 0.0, 6.0]]))) == [16, 10, 11]
+    assert marker(rigid_transform(volume, torch.zeros(1, 3), torch.tensor([[-4.5, 0.0, 0.0]]))) == [13, 10, 7]
+    rotated = rigid_transform(volume, torch.tensor([[0.0, 0.0, 90.0]]), torch.zeros(1, 3))
+    assert marker(rotated) == [10, 16, 7]  # +x turns into +y
+
+
+def test_dataset_and_augment_shapes():
+    import torch
+
+    from taupet.data import ScanDataset, augment
+
+    volumes = np.random.default_rng(0).random((3, 24, 24, 16)).astype(np.float16)
+    dataset = ScanDataset(volumes, np.ones((3, 68)))
+    scan, target = dataset[1]
+    assert scan.shape == (1, 24, 24, 16) and scan.dtype == torch.float32 and target.shape == (68,)
+    batch = torch.stack([dataset[i][0] for i in range(3)])
+    out = augment(batch, torch.Generator().manual_seed(0))
+    assert out.shape == batch.shape and torch.isfinite(out).all()

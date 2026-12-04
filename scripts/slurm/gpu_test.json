@@ -1,0 +1,9 @@
+{
+    "partition": "gpu_p",
+    "qos": "gpu_priority",
+    "mem": "32G",
+    "cpus_per_task": 4,
+    "time": "0:20:00",
+    "ntasks": 1,
+    "gres": "gpu:1"
+}

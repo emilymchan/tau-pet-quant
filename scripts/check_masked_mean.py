@@ -34,7 +34,8 @@ for cohort in ("ADNI", "A4"):
         scan = Path(scan_dir)
         uptake = nib.load(only(scan, "sub-*_pet-AV1451_flirtT1reg.nii*")).get_fdata()
         suvr = nib.load(only(scan, "sub-*_pet-AV1451_flirtT1reg_INFCER_SUVR.nii*")).get_fdata()
-        table = pd.read_csv(only(scan, "sub-*_pet-AV1451_flirtT1reg_INFCER_masked_mean.csv"))
+        # The file holds a single number and no header row.
+        table = pd.read_csv(only(scan, "sub-*_pet-AV1451_flirtT1reg_INFCER_masked_mean.csv"), header=None)
         if n == 1:
             print(f"masked_mean CSV: shape {table.shape}, columns {[mask_ids(c) for c in table.columns]}")
         numbers = table.select_dtypes("number").to_numpy().ravel()
