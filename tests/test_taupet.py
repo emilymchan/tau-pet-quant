@@ -233,3 +233,19 @@ def test_model_outputs_and_validation_errors():
     assert validation_errors(true, true)["regions"] == 0
     errors = validation_errors(true + 0.1, true)
     assert abs(errors["regions"] - 0.1) < 1e-9 and abs(errors["braak3"] - 0.1) < 1e-9
+
+
+def test_agreement_measures():
+    from taupet.evaluation import agreement, annualised_change, positivity_agreement
+
+    true = pd.Series(np.random.default_rng(0).normal(1.2, 0.1, 50))
+    perfect = agreement(true, true)
+    assert perfect["mae"] == 0 and abs(perfect["icc"] - 1) < 1e-9
+    shifted = agreement(true + 0.1, true)
+    assert abs(shifted["bias"] - 0.1) < 1e-9 and shifted["r"] > 0.999 and shifted["icc"] < 0.9
+    assert positivity_agreement(true, true, threshold=1.2)["kappa"] == 1
+
+    scans = pd.DataFrame({"ID": ["A", "A", "A", "B"], "x": [1.0, 1.1, 1.3, 2.0],
+                          "scan_date": pd.to_datetime(["2018-01-01", "2019-01-01", "2020-01-01", "2018-01-01"])})
+    change = annualised_change(scans, ["x"])
+    assert len(change) == 1 and abs(change["x"].iloc[0] - 0.3 / (730 / 365.25)) < 1e-9

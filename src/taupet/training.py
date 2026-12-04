@@ -66,7 +66,7 @@ def run(config: Config, out_dir: Path) -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs * len(loaders["train"]))
     loss_fn = torch.nn.HuberLoss(delta=config.huber_delta)
-    best = float("inf")
+    best, history = float("inf"), []
 
     for epoch in range(1, config.epochs + 1):
         model.train()
@@ -83,13 +83,20 @@ def run(config: Config, out_dir: Path) -> None:
         train_seconds = time.time() - start
 
         model.eval()
-        predicted = []
+        predicted, validation_losses = [], []
         with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-            for scans, _ in loaders["validation"]:
-                predicted.append(model(scans.to(device)).float().cpu().numpy())
+            for scans, standardised in loaders["validation"]:
+                output = model(scans.to(device)).float()
+                validation_losses.append(loss_fn(output, standardised.to(device)).item())
+                predicted.append(output.cpu().numpy())
         errors = validation_errors(np.concatenate(predicted) * sd + mean, targets["validation"])
 
-        print(f"epoch {epoch}: train loss {np.mean(losses):.4f}, {train_seconds:.0f} s "
+        # Same loss as in training, so the two can be compared (training uses augmented scans).
+        history.append({"epoch": epoch, "train_loss": np.mean(losses),
+                        "validation_loss": np.mean(validation_losses), **errors})
+        pd.DataFrame(history).to_csv(out_dir / "history.csv", index=False)
+        print(f"epoch {epoch}: train loss {np.mean(losses):.4f}, validation loss "
+              f"{np.mean(validation_losses):.4f}, {train_seconds:.0f} s "
               f"({train_seconds / len(losses):.2f} s/batch), peak GPU memory "
               f"{torch.cuda.max_memory_allocated() / 1e9:.1f} GB; validation MAE regions "
               f"{errors['regions']:.4f}, temporal_meta {errors['temporal_meta']:.4f}", flush=True)
