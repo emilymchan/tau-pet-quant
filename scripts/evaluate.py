@@ -17,6 +17,7 @@ from taupet.config import derived_dir
 from taupet.data import REGIONS, load_volumes, scan_table
 from taupet.evaluation import (agreement_table, annualised_change, load_model,
                                positivity_agreement, predict)
+from taupet.jobs import log_to, remove_empty_results_folder
 from taupet.targets import COMPOSITES, add_composites
 
 parser = argparse.ArgumentParser()
@@ -28,6 +29,7 @@ if args.split != "validation" and not args.final:
     raise SystemExit(f"--split {args.split} is for final results only; add --final to confirm.")
 
 run_dir = derived_dir() / "runs" / args.run_name
+log_to(run_dir / f"evaluate_{args.split}.log")  # the job log is overwritten by the next evaluation
 workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
 model, mean, sd = load_model(str(run_dir / "best.pt"), "cuda")
 pd.set_option("display.width", 160)
@@ -70,6 +72,7 @@ if args.split == "validation":
           f"temporal_meta {error['temporal_meta']:.3f}")
     evaluate(train, "train, unaugmented (to compare with validation: is the network too small?)")
 
-out = predicted.assign(ID=table["ID"].to_numpy(), scan_date=table["scan_date"].to_numpy())
+out = pd.concat([table[["ID", "scan_date"]].reset_index(drop=True), predicted], axis=1)  # IDs first
 out.to_csv(run_dir / f"predictions_{args.split}.csv", index=False)  # derived folder: holds IDs
 print(f"\nsaved predictions_{args.split}.csv in the run folder", flush=True)
+remove_empty_results_folder()

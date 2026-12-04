@@ -8,6 +8,7 @@ Run as a batch job; the log holds aggregate counts only:
 import time
 
 from taupet.inventory import load_file_table, load_scan_table
+from taupet.jobs import remove_empty_results_folder
 
 for cohort in ("ADNI", "A4"):
     start = time.time()
@@ -17,3 +18,5 @@ for cohort in ("ADNI", "A4"):
     start = time.time()
     files = load_file_table(cohort, rebuild=True)
     print(f"{cohort}: file table {len(files)} files ({time.time() - start:.0f}s)", flush=True)
+
+remove_empty_results_folder()

@@ -11,6 +11,7 @@ import time
 import torch
 
 from taupet.data import REGIONS, ScanDataset, augment, load_volumes, scan_table
+from taupet.jobs import remove_empty_results_folder
 
 N_SCANS, BATCH_SIZE = 40, 4
 
@@ -43,3 +44,5 @@ for i, (scans, targets) in enumerate(loader):
           f"targets {tuple(targets.shape)}; finite: {bool(torch.isfinite(augmented).all())}", flush=True)
     if i == 4:
         break
+
+remove_empty_results_folder()

@@ -17,6 +17,7 @@ import pandas as pd
 from taupet.config import derived_dir
 from taupet.harmonise import harmonise
 from taupet.inventory import load_scan_table
+from taupet.jobs import remove_empty_results_folder
 from taupet.reporting import quantiles
 from taupet.targets import load_targets
 
@@ -55,3 +56,5 @@ if __name__ == "__main__":
                 pairs = scans.loc[scans["n_raw_files"] == 2, "raw_path"]
                 same = list(pool.map(nii_copy_identical, pairs))
                 print(f"  .nii and .nii.gz identical: {sum(same)} of {len(same)} sessions", flush=True)
+
+    remove_empty_results_folder()

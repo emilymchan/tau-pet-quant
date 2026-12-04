@@ -9,6 +9,7 @@ Short test run (few scans, 2 epochs; checks memory and speed):
 import argparse
 
 from taupet.config import derived_dir
+from taupet.jobs import log_to, remove_empty_results_folder
 from taupet.training import Config, run
 
 parser = argparse.ArgumentParser()
@@ -17,9 +18,14 @@ parser.add_argument("--epochs", type=int, default=Config.epochs)
 parser.add_argument("--batch-size", type=int, default=Config.batch_size)
 parser.add_argument("--learning-rate", type=float, default=Config.learning_rate)
 parser.add_argument("--max-scans", type=int, default=None)
+parser.add_argument("--pretrained", default=None, help="path to pretrained weights, e.g. MedicalNet")
 args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_run.sh passes first
 
 config = Config(run_name=args.run_name, epochs=args.epochs, batch_size=args.batch_size,
-                learning_rate=args.learning_rate, max_scans=args.max_scans)
+                learning_rate=args.learning_rate, max_scans=args.max_scans,
+                pretrained=args.pretrained)
+run_dir = derived_dir() / "runs" / config.run_name
+log_to(run_dir / "train.log")  # the job log is overwritten by the next train.py job
 print(config, flush=True)
-run(config, derived_dir() / "runs" / config.run_name)
+run(config, run_dir)
+remove_empty_results_folder()

@@ -249,3 +249,39 @@ def test_agreement_measures():
                           "scan_date": pd.to_datetime(["2018-01-01", "2019-01-01", "2020-01-01", "2018-01-01"])})
     change = annualised_change(scans, ["x"])
     assert len(change) == 1 and abs(change["x"].iloc[0] - 0.3 / (730 / 365.25)) < 1e-9
+
+
+def test_load_pretrained_matches_by_name_and_shape(tmp_path):
+    import torch
+
+    from taupet.models import ResNet18Regressor
+
+    source = ResNet18Regressor(5, channels=(8, 16, 32, 64))
+    state = {f"module.{k}": v for k, v in source.state_dict().items()}  # MedicalNet-style prefix
+    state["module.conv_seg.weight"] = torch.zeros(3)  # a layer our network doesn't have
+    torch.save({"state_dict": state}, tmp_path / "weights.pth")
+
+    target = ResNet18Regressor(68, channels=(8, 16, 32, 64))  # different output layer
+    loaded, total = target.load_pretrained(str(tmp_path / "weights.pth"))
+    assert loaded == total - 2  # all but the head's weight and bias
+    assert torch.equal(target.conv1.weight, source.conv1.weight)
+
+
+def test_job_helpers(tmp_path, monkeypatch):
+    import sys
+
+    from taupet.jobs import log_to, remove_empty_results_folder
+
+    empty, full = tmp_path / "a" / "results", tmp_path / "b" / "results"
+    empty.mkdir(parents=True)
+    full.mkdir(parents=True)
+    (full / "keep.txt").write_text("x")
+    for folder in (empty, full):
+        monkeypatch.setattr(sys, "argv", ["script.py", str(folder)])
+        remove_empty_results_folder()
+    assert not empty.exists() and (full / "keep.txt").exists()  # only empty folders go
+
+    monkeypatch.setattr(sys, "stdout", sys.stdout)  # restored after the test
+    log_to(tmp_path / "run" / "train.log")
+    print("epoch 1: done", flush=True)
+    assert "epoch 1: done" in (tmp_path / "run" / "train.log").read_text()

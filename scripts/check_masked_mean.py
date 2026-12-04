@@ -15,6 +15,7 @@ import nibabel as nib
 import numpy as np
 import pandas as pd
 
+from taupet.jobs import remove_empty_results_folder
 from taupet.reporting import mask_ids
 from taupet.targets import load_targets
 
@@ -47,3 +48,5 @@ for cohort in ("ADNI", "A4"):
         closest = numbers[np.argmin(np.abs(numbers - reference))] if numbers.size else np.nan
         print(f"scan {n}: uptake/SUVR is constant within {spread:.1e} (relative); "
               f"{numbers.size} number(s) in the CSV; closest / reference = {closest / reference:.6f}")
+
+remove_empty_results_folder()

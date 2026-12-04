@@ -46,6 +46,18 @@ class ResNet18Regressor(nn.Module):
         self.layer1, self.layer2, self.layer3, self.layer4 = layers
         self.head = nn.Linear(channels[-1], n_outputs)
 
+    def load_pretrained(self, path: str) -> tuple[int, int]:
+        """Copy every pretrained tensor whose name and shape match this network (e.g. MedicalNet;
+        its segmentation head and our output layer don't match and are skipped). Loads with
+        weights_only=True, which reads tensors and never runs code from the file.
+        Returns (tensors loaded, tensors in this network)."""
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        state = {k.removeprefix("module."): v for k, v in state.get("state_dict", state).items()}
+        own = self.state_dict()
+        matched = {k: v for k, v in state.items() if k in own and own[k].shape == v.shape}
+        self.load_state_dict(matched, strict=False)
+        return len(matched), len(own)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.maxpool(self.relu(self.bn1(self.conv1(x))))
         x = self.layer4(self.layer3(self.layer2(self.layer1(x))))

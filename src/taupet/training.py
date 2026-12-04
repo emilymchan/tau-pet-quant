@@ -32,6 +32,7 @@ class Config:
     weight_decay: float = 1e-4
     huber_delta: float = 1.0  # in units of each region's training SD
     max_scans: int | None = None  # use only the first scans of each split (quick test runs)
+    pretrained: str | None = None  # path to pretrained weights (e.g. MedicalNet); None = from scratch
     seed: int = 0
 
 
@@ -62,7 +63,11 @@ def run(config: Config, out_dir: Path) -> None:
         shuffle=split == "train", num_workers=2, pin_memory=True, drop_last=split == "train")
         for split in tables}
 
-    model = ResNet18Regressor(len(REGIONS)).to(device)
+    model = ResNet18Regressor(len(REGIONS))
+    if config.pretrained:
+        loaded, total = model.load_pretrained(config.pretrained)
+        print(f"pretrained weights: loaded {loaded} of {total} tensors", flush=True)
+    model = model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs * len(loaders["train"]))
     loss_fn = torch.nn.HuberLoss(delta=config.huber_delta)
