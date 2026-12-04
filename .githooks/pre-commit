@@ -1,0 +1,30 @@
+#!/bin/bash
+# Blocks commits that would put participant data into this repository (enabled by
+# scripts/setup_git_safety.sh). Checks every staged file for:
+# 1. Real participant IDs: a sub-<label> / sub_<label>, or an A4-style B<digits> code, for which a
+#    folder exists in ADNI or A4 (checked by folder name only; the ID is never printed).
+#    Example IDs in code and tests must be obviously fake, e.g. sub-9999.
+# 2. Notebook cell outputs (normally stripped by the clean filter; this is the safety net).
+adni=/lustre/groups/iml/data/brain/ADNI/dataset
+a4=/lustre/groups/iml/data/brain/A4
+status=0
+while IFS= read -r -d '' file; do
+    content=$(git show ":$file" 2>/dev/null) || continue
+    for label in $(grep -oE 'sub[-_][A-Za-z0-9]+' <<< "$content" | sed -E 's/^sub[-_]//' | sort -u); do
+        if [ -d "$adni/sub-$label" ] || [ -d "$a4/sub-$label" ]; then
+            echo "BLOCKED: $file contains a real participant ID (sub- label of an existing folder)." >&2
+            status=1
+        fi
+    done
+    for code in $(grep -oE '\bB[0-9]{6,}\b' <<< "$content" | sort -u); do
+        if compgen -G "$a4/sub-*$code" > /dev/null; then
+            echo "BLOCKED: $file contains a real A4 participant code." >&2
+            status=1
+        fi
+    done
+    if [[ "$file" == *.ipynb ]] && grep -q '"output_type"' <<< "$content"; then
+        echo "BLOCKED: $file has cell outputs; run scripts/setup_git_safety.sh, then stage it again." >&2
+        status=1
+    fi
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+exit $status
