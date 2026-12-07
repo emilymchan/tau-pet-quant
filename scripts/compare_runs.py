@@ -1,6 +1,8 @@
 """95% bootstrap intervals for saved predictions, and for the difference between two runs.
 
-Reads predictions_<split>.csv of each run (written by evaluate.py), so it needs no GPU.
+Reads predictions_<split>.csv of each run (written by evaluate.py or train.py), so it needs no
+GPU. With --split cv, it joins the five folds' held-out predictions (runs/<run>/fold<k>/), which
+together cover every ADNI train + validation participant once.
 Participants are resampled, and every run uses the same draws, so the interval for the
 difference accounts for both models being tested on the same people. Appends to
 derived/runs/bootstrap_<split>.log.
@@ -19,17 +21,21 @@ from taupet.config import derived_dir
 from taupet.data import REGIONS, scan_table
 from taupet.evaluation import annualised_change, bootstrap, icc_a1, positivity_agreement
 from taupet.jobs import log_to, remove_empty_results_folder
+from taupet.splits import N_FOLDS
 from taupet.targets import COMPOSITES, add_composites
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--runs", nargs="+", required=True, help="the difference is last minus first")
-parser.add_argument("--split", default="validation", choices=["validation", "test", "a4"])
+parser.add_argument("--split", default="validation", choices=["validation", "cv", "test", "a4"])
 parser.add_argument("--draws", type=int, default=2000)
 args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_run.sh passes first
 
 runs_dir = derived_dir() / "runs"
 log_to(runs_dir / f"bootstrap_{args.split}.log")
-table = scan_table("A4") if args.split == "a4" else scan_table("ADNI", (args.split,))
+if args.split == "a4":
+    table = scan_table("A4")
+else:
+    table = scan_table("ADNI", ("train", "validation") if args.split == "cv" else (args.split,))
 columns = [*REGIONS, *COMPOSITES]
 position = {column: i for i, column in enumerate(columns)}
 meta = position["temporal_meta"]
@@ -45,11 +51,15 @@ def with_change(values: pd.DataFrame) -> tuple[np.ndarray, pd.DataFrame]:
 true, true_change = with_change(table)
 predicted = {}
 for run in args.runs:
-    saved = pd.read_csv(runs_dir / run / f"predictions_{args.split}.csv", dtype={"ID": str})
-    if (len(saved) != len(table) or (saved["ID"] != table["ID"]).any()
-            or (pd.to_datetime(saved["scan_date"]) != table["scan_date"]).any()):
-        raise SystemExit(f"{run}: saved predictions do not match the current scan table; re-run evaluate.py")
-    predicted[run] = with_change(saved)
+    files = (sorted((runs_dir / run).glob("fold*/predictions_validation.csv")) if args.split == "cv"
+             else [runs_dir / run / f"predictions_{args.split}.csv"])
+    if args.split == "cv" and len(files) != N_FOLDS:
+        raise SystemExit(f"{run}: found {len(files)} of {N_FOLDS} folds")
+    saved = pd.concat([pd.read_csv(f, dtype={"ID": str}, parse_dates=["scan_date"]) for f in files])
+    aligned = table[["ID", "scan_date"]].merge(saved, on=["ID", "scan_date"], how="left", validate="1:1")
+    if len(saved) != len(table) or aligned[REGIONS].isna().any().any():
+        raise SystemExit(f"{run}: saved predictions do not match the current scan table")
+    predicted[run] = with_change(aligned)
 
 rows_of = table.groupby("ID").indices  # participant -> row positions
 

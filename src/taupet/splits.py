@@ -17,6 +17,7 @@ from taupet.targets import load_targets
 
 FRACTIONS = {"train": 0.7, "validation": 0.1, "test": 0.2}
 SEED = 20261202
+N_FOLDS = 5  # cross-validation over train + validation, for comparing settings
 
 
 def participant_strata(targets: pd.DataFrame) -> pd.Series:
@@ -48,3 +49,29 @@ def build_split() -> pd.DataFrame:
 def load_split() -> pd.DataFrame:
     """ADNI participant split (ID, split, stratum); built once, then always read from disk."""
     return cached_table("split_ADNI.csv", build_split)
+
+
+def assign_folds(strata: pd.Series, n_folds: int = N_FOLDS, seed: int = SEED) -> pd.Series:
+    """Fold number per participant: within each stratum, shuffle and deal out like cards.
+
+    Dealing continues where the previous stratum stopped, so fold sizes differ by at most one.
+    """
+    rng = np.random.default_rng(seed)
+    folds, next_fold = {}, 0
+    for _, ids in sorted(strata.groupby(strata).groups.items()):
+        for participant in rng.permutation(sorted(ids)):
+            folds[participant] = next_fold
+            next_fold = (next_fold + 1) % n_folds
+    return pd.Series(folds, name="fold").rename_axis("ID")
+
+
+def build_folds() -> pd.DataFrame:
+    split = load_split()
+    pool = split[split["split"].isin(["train", "validation"])]
+    return assign_folds(pool.set_index("ID")["stratum"]).reset_index()
+
+
+def load_folds() -> pd.Series:
+    """Cross-validation folds over ADNI train + validation (test stays out); index: ID.
+    Built once from the saved split, then always read from disk (folds_ADNI.csv)."""
+    return cached_table("folds_ADNI.csv", build_folds).set_index("ID")["fold"]

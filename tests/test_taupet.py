@@ -126,6 +126,17 @@ def test_assign_split_is_stratified_and_reproducible():
     assert split.equals(assign_split(strata))
 
 
+def test_assign_folds_is_balanced_and_stratified():
+    from taupet.splits import assign_folds
+
+    strata = pd.Series(["a"] * 23 + ["b"] * 11, index=[f"p{i}" for i in range(34)])
+    folds = assign_folds(strata)
+    assert folds.index.is_unique and set(folds.index) == set(strata.index)
+    assert folds.value_counts().max() - folds.value_counts().min() <= 1  # 34 people: 7,7,7,7,6
+    assert folds[strata == "b"].value_counts().max() <= 3  # 11 of stratum b spread over 5 folds
+    assert folds.equals(assign_folds(strata))
+
+
 def test_csv_tables_keep_ids_dates_and_flags(tmp_path, monkeypatch):
     from taupet.config import cached_table
 

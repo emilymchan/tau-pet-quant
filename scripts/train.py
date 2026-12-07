@@ -1,5 +1,8 @@
 """Train a model as a batch job; checkpoints and a small log go to derived/runs/<run_name>/.
 
+Cross-validation: one job per fold (0-4), each writes to derived/runs/<run_name>/fold<k>/:
+    ... --args --run-name resnet18_cv --fold 0
+
 Short test run (few scans, 2 epochs; checks memory and speed):
     ~/script_templates/slurm_direct_run.sh scripts/slurm/gpu_test.json scripts/train.py \
         --conda-env tau-quant --log /lustre/groups/iml/projects/emily/tau-pet-quant/derived/jobs \
@@ -18,13 +21,16 @@ parser.add_argument("--epochs", type=int, default=Config.epochs)
 parser.add_argument("--batch-size", type=int, default=Config.batch_size)
 parser.add_argument("--learning-rate", type=float, default=Config.learning_rate)
 parser.add_argument("--max-scans", type=int, default=None)
+parser.add_argument("--fold", type=int, default=None, help="cross-validation fold to hold out (0-4)")
 parser.add_argument("--pretrained", default=None, help="path to pretrained weights, e.g. MedicalNet")
 args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_run.sh passes first
 
 config = Config(run_name=args.run_name, epochs=args.epochs, batch_size=args.batch_size,
                 learning_rate=args.learning_rate, max_scans=args.max_scans,
-                pretrained=args.pretrained)
+                pretrained=args.pretrained, fold=args.fold)
 run_dir = derived_dir() / "runs" / config.run_name
+if config.fold is not None:
+    run_dir = run_dir / f"fold{config.fold}"
 log_to(run_dir / "train.log")  # the job log is overwritten by the next train.py job
 print(config, flush=True)
 run(config, run_dir)
