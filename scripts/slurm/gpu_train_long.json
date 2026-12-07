@@ -1,0 +1,9 @@
+{
+    "partition": "gpu_p",
+    "qos": "gpu_normal",
+    "mem": "24G",
+    "cpus_per_task": 6,
+    "time": "4:00:00",
+    "ntasks": 1,
+    "gres": "gpu:a100_3g.20gb:1"
+}
