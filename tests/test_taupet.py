@@ -251,6 +251,16 @@ def test_agreement_measures():
     assert len(change) == 1 and abs(change["x"].iloc[0] - 0.3 / (730 / 365.25)) < 1e-9
 
 
+def test_bootstrap_resamples_participants():
+    from taupet.evaluation import bootstrap
+
+    ids = pd.Series(["A", "A", "B", "C"])
+    draws = bootstrap(ids, lambda drawn: {"n": len(drawn), "has_A": "A" in drawn}, n_draws=50, seed=1)
+    assert (draws["n"] == 3).all() and 0 < draws["has_A"].mean() < 1  # 3 participants, not 4 scans
+    assert draws.equals(bootstrap(ids, lambda drawn: {"n": len(drawn), "has_A": "A" in drawn},
+                                  n_draws=50, seed=1))
+
+
 def test_load_pretrained_matches_by_name_and_shape(tmp_path):
     import torch
 

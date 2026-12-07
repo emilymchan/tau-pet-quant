@@ -7,6 +7,8 @@ participants with two or more scans.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pandas as pd
 import torch
@@ -59,14 +61,27 @@ def positivity_agreement(predicted: pd.Series, true: pd.Series,
 
 
 def annualised_change(table: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
-    """Per participant with two or more scans: (last - first) / years between them."""
-    rows = []
-    for _, scans in table.sort_values("scan_date").groupby("ID"):
+    """Per participant with two or more scans: (last - first) / years between them; index = ID."""
+    rows, ids = [], []
+    for participant, scans in table.sort_values("scan_date").groupby("ID"):
         if len(scans) < 2:
             continue
         years = (scans["scan_date"].iloc[-1] - scans["scan_date"].iloc[0]).days / 365.25
         rows.append((scans[columns].iloc[-1] - scans[columns].iloc[0]) / years)
-    return pd.DataFrame(rows, columns=columns)
+        ids.append(participant)
+    return pd.DataFrame(rows, columns=columns, index=pd.Index(ids, name="ID"))
+
+
+def bootstrap(ids: pd.Series, statistic: Callable[[np.ndarray], dict[str, float]],
+              n_draws: int = 2000, seed: int = 0) -> pd.DataFrame:
+    """``statistic`` recomputed on participants drawn with replacement; one row per draw.
+
+    Participants, not scans, are resampled, because scans of one person are not independent.
+    ``statistic`` receives the drawn participant IDs (with repeats).
+    """
+    rng = np.random.default_rng(seed)
+    unique = ids.unique()
+    return pd.DataFrame([statistic(rng.choice(unique, len(unique))) for _ in range(n_draws)])
 
 
 def load_model(checkpoint_path: str, device: str) -> tuple[torch.nn.Module, np.ndarray, np.ndarray]:
