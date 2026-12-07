@@ -31,8 +31,8 @@ from taupet.targets import add_composites
 @dataclass
 class Config:
     run_name: str
-    epochs: int = 50
-    batch_size: int = 4
+    epochs: int = 100
+    batch_size: int = 8
     learning_rate: float = 3e-4
     weight_decay: float = 1e-4
     huber_delta: float = 1.0  # in units of each region's training SD
