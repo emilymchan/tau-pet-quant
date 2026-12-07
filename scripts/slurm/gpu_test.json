@@ -5,5 +5,5 @@
     "cpus_per_task": 4,
     "time": "0:20:00",
     "ntasks": 1,
-    "gres": "gpu:1"
+    "gres": "gpu:a100_3g.20gb:1"
 }

@@ -27,7 +27,7 @@ import pandas as pd
 import torch
 
 from taupet.data import REGIONS, ScanDataset, augment, load_volumes, scan_table
-from taupet.models import ResNet18Regressor
+from taupet.models import ResNet18Regressor, ViTRegressor
 from taupet.splits import load_folds
 from taupet.targets import add_composites
 
@@ -35,6 +35,7 @@ from taupet.targets import add_composites
 @dataclass
 class Config:
     run_name: str
+    arch: str = "resnet18"  # "resnet18" or "vit3dino" (3DINO ViT-L; needs --pretrained weights)
     epochs: int = 100
     batch_size: int = 8
     learning_rate: float = 3e-4
@@ -139,7 +140,7 @@ def run(config: Config, out_dir: Path) -> None:
         shuffle=split == "train", num_workers=2, pin_memory=True, drop_last=split == "train")
         for split in tables}
 
-    model = ResNet18Regressor(len(REGIONS))
+    model = {"resnet18": ResNet18Regressor, "vit3dino": ViTRegressor}[config.arch](len(REGIONS))
     if config.pretrained:
         loaded, total = model.load_pretrained(config.pretrained)
         print(f"pretrained weights: loaded {loaded} of {total} tensors", flush=True)

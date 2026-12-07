@@ -1,4 +1,5 @@
-"""3D ResNet-18 that maps a harmonised PET volume to one value per DK region.
+"""Networks that map a harmonised PET volume to one value per DK region: a 3D ResNet-18, and the
+3DINO ViT-L for fine-tuning from its pretrained weights.
 
 Layer names follow MedicalNet's 3D ResNet (conv1, bn1, layer1-4), so its pretrained weights can be
 loaded later. Unlike MedicalNet, layers 3 and 4 downsample normally (stride 2, no dilation):
@@ -9,6 +10,7 @@ needed to predict regional values.
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 
@@ -62,3 +64,57 @@ class ResNet18Regressor(nn.Module):
         x = self.maxpool(self.relu(self.bn1(self.conv1(x))))
         x = self.layer4(self.layer3(self.layer2(self.layer1(x))))
         return self.head(x.mean(dim=(2, 3, 4)))  # global average pooling
+
+
+class ViTRegressor(nn.Module):
+    """3DINO-ViT (ViT-L, 16-voxel patches; Xu et al. 2025) with a linear head on the class token and
+    the mean patch token. Needs the 3DINO code on the Python path (github.com/AICONSlab/3DINO; its
+    CC BY-NC-ND licence allows use but not sharing changed versions, so it is not part of this repo)
+    and its weights from huggingface.co/AICONSlab/3DINO-ViT.
+
+    The positional embeddings were learnt for 112-voxel cubes (7 x 7 x 7 patches); 3DINO
+    interpolates them to other box shapes (our 160 x 160 x 128 box: 10 x 10 x 8 patches).
+    """
+
+    def __init__(self, n_outputs: int):
+        super().__init__()
+        from dinov2.layers.attention import MemEffAttention
+        from dinov2.models.vision_transformer import vit_large_3d
+        MemEffAttention.forward = _fused_attention  # 3DINO's fast path needs xformers
+        # Settings of 3DINO's released model (configs/ssl3d_default_config.yaml, high-res crops)
+        self.backbone = vit_large_3d(img_size=112, init_values=1e-5, ffn_layer="mlp", block_chunks=4,
+                                     qkv_bias=True, proj_bias=True, ffn_bias=True)
+        self.head = nn.Linear(2 * self.backbone.embed_dim, n_outputs)
+
+    def load_pretrained(self, path: str) -> tuple[int, int]:
+        """Load the 3DINO teacher weights into the backbone; every backbone tensor must be found.
+        Returns (tensors loaded, tensors in this network)."""
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        state = state.get("teacher", state)
+        state = {k.removeprefix("module.").removeprefix("backbone."): v for k, v in state.items()}
+        own = self.backbone.state_dict()
+        missing = [k for k in own if k not in state or state[k].shape != own[k].shape]
+        if missing:
+            raise SystemExit(f"{len(missing)} backbone tensors missing or of another shape in "
+                             f"{path}, e.g. {missing[:3]}")
+        self.backbone.load_state_dict({k: state[k] for k in own})
+        return len(own), len(self.state_dict())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # 3DINO's input scaling: each scan's 0.05th-99.95th percentile range mapped to [-1, 1]
+        flat = x.flatten(1).float()
+        n = flat.shape[1]
+        low = flat.kthvalue(max(1, round(0.0005 * n)), dim=1).values.view(-1, 1, 1, 1, 1)
+        high = flat.kthvalue(round(0.9995 * n), dim=1).values.view(-1, 1, 1, 1, 1)
+        x = ((x - low) / (high - low)).clamp(0, 1) * 2 - 1
+        tokens = self.backbone.forward_features(x)
+        features = torch.cat([tokens["x_norm_clstoken"], tokens["x_norm_patchtokens"].mean(dim=1)], dim=1)
+        return self.head(features)
+
+
+def _fused_attention(self, x: torch.Tensor, attn_bias=None, return_attn: bool = False) -> torch.Tensor:
+    """3DINO attention with PyTorch's fused kernel (same result as its plain version, less memory)."""
+    b, n, c = x.shape
+    q, k, v = self.qkv(x).reshape(b, n, 3, self.num_heads, c // self.num_heads).permute(2, 0, 3, 1, 4)
+    x = F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(b, n, c)
+    return self.proj_drop(self.proj(x))
