@@ -272,6 +272,41 @@ def test_bootstrap_resamples_participants():
                                   n_draws=50, seed=1))
 
 
+def test_checkpoint_restores_training_state(tmp_path):
+    import pytest
+    import torch
+
+    from taupet.training import Config, load_checkpoint, save_checkpoint
+
+    def setup():
+        model = torch.nn.Linear(3, 2)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=0.1)
+        return model, optimizer, torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=10)
+
+    def step(model, optimizer, scheduler):
+        optimizer.zero_grad(set_to_none=True)  # as in training
+        model(torch.randn(4, 3)).sum().backward()
+        optimizer.step()
+        scheduler.step()
+
+    config, path = Config(run_name="x"), tmp_path / "last.pt"
+    model, optimizer, scheduler = setup()
+    step(model, optimizer, scheduler)
+    save_checkpoint(path, model, optimizer, scheduler, config, epoch=1, best=0.5, history=[{"epoch": 1}])
+    step(model, optimizer, scheduler)  # carry on after saving: the reference
+    expected = [p.detach().clone() for p in model.parameters()]
+
+    model, optimizer, scheduler = setup()  # a new job
+    assert load_checkpoint(path, model, optimizer, scheduler, config) == (1, 0.5, [{"epoch": 1}])
+    step(model, optimizer, scheduler)  # same random batch: the random state was restored too
+    assert all(torch.equal(a, b) for a, b in zip(expected, model.parameters()))
+    assert not path.with_suffix(".tmp").exists()
+
+    with pytest.raises(SystemExit):  # different setting: refuse to mix two runs
+        load_checkpoint(path, *setup(), Config(run_name="x", learning_rate=1.0))
+    load_checkpoint(path, *setup(), Config(run_name="x", checkpoint_minutes=1))  # not part of the setting
+
+
 def test_load_pretrained_matches_by_name_and_shape(tmp_path):
     import torch
 

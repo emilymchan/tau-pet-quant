@@ -8,6 +8,10 @@ Targets are the 68 DK regional SUVRs, standardised per region with the training 
 SD (stored in the checkpoint). Loss: Huber on standardised targets. Each epoch ends with the
 validation error in SUVR units, for the regions and for our composites computed from the
 predicted regions; the checkpoint with the lowest mean regional error is kept.
+
+Resuming: every ``checkpoint_minutes`` the full training state is saved to last.pt. Submitting
+the same command again continues after the last saved epoch (at most that many minutes of work
+are lost); last.pt is deleted once training finishes.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ class Config:
     pretrained: str | None = None  # path to pretrained weights (e.g. MedicalNet); None = from scratch
     seed: int = 0
     fold: int | None = None  # cross-validation fold held out; None = the fixed validation split
+    checkpoint_minutes: float = 15.0  # how often to save last.pt (not part of the setting)
 
 
 def validation_errors(predicted: np.ndarray, true: np.ndarray) -> dict[str, float]:
@@ -74,10 +79,50 @@ def _predict(model: torch.nn.Module, loader, loss_fn, device: str) -> tuple[np.n
     return np.concatenate(predicted), float(np.mean(losses))
 
 
+LAST = "last.pt"
+
+
+def _setting(config: Config) -> dict:
+    """The config fields that define a run; a resumed run must match them."""
+    return {k: v for k, v in asdict(config).items() if k != "checkpoint_minutes"}
+
+
+def save_checkpoint(path: Path, model: torch.nn.Module, optimizer: torch.optim.Optimizer,
+                    scheduler, config: Config, epoch: int, best: float, history: list[dict]) -> None:
+    """Full training state after ``epoch``. Written to a temporary file and then renamed, so a
+    job killed while saving never leaves a broken checkpoint."""
+    state = {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+             "scheduler": scheduler.state_dict(), "setting": _setting(config), "epoch": epoch,
+             "best": best, "history": history, "torch_rng": torch.get_rng_state(),
+             "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}
+    temporary = path.with_suffix(".tmp")
+    torch.save(state, temporary)
+    temporary.replace(path)
+
+
+def load_checkpoint(path: Path, model: torch.nn.Module, optimizer: torch.optim.Optimizer,
+                    scheduler, config: Config) -> tuple[int, float, list[dict]]:
+    """Restore the state saved by ``save_checkpoint``; returns (epoch, best, history)."""
+    state = torch.load(path, map_location="cpu", weights_only=False)  # our own file
+    if state["setting"] != _setting(config):
+        raise SystemExit(f"{path} was saved with different settings:\n{state['setting']}\n"
+                         "Use a new run name, or delete the folder to start again.")
+    model.load_state_dict(state["model"])
+    optimizer.load_state_dict(state["optimizer"])
+    scheduler.load_state_dict(state["scheduler"])
+    torch.set_rng_state(state["torch_rng"])
+    if state["cuda_rng"] is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda_rng"])
+    return state["epoch"], state["best"], state["history"]
+
+
 def run(config: Config, out_dir: Path) -> None:
     torch.manual_seed(config.seed)
     device = "cuda"
     out_dir.mkdir(parents=True, exist_ok=True)
+    last = out_dir / LAST
+    if (out_dir / "predictions_validation.csv").exists() and not last.exists():
+        raise SystemExit(f"{out_dir} holds a finished run; use a new run name.")
     workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
 
     tables = training_tables(config)
@@ -102,9 +147,15 @@ def run(config: Config, out_dir: Path) -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs * len(loaders["train"]))
     loss_fn = torch.nn.HuberLoss(delta=config.huber_delta)
-    best, history = float("inf"), []
+    best, history, done = float("inf"), [], 0
+    if last.exists():
+        done, best, history = load_checkpoint(last, model, optimizer, scheduler, config)
+        if (out_dir / "best_validation.json").exists():  # best.pt may be from after the checkpoint
+            best = min(best, json.loads((out_dir / "best_validation.json").read_text())["regions"])
+        print(f"resuming after epoch {done} (from {LAST})", flush=True)
+    last_saved = time.time()
 
-    for epoch in range(1, config.epochs + 1):
+    for epoch in range(done + 1, config.epochs + 1):
         model.train()
         start, losses = time.time(), []
         for scans, standardised in loaders["train"]:
@@ -135,6 +186,9 @@ def run(config: Config, out_dir: Path) -> None:
             torch.save({"model": model.state_dict(), "mean": mean, "sd": sd, "epoch": epoch,
                         "config": asdict(config), "validation_errors": errors}, out_dir / "best.pt")
             (out_dir / "best_validation.json").write_text(json.dumps({"epoch": epoch, **errors}, indent=1))
+        if time.time() - last_saved > config.checkpoint_minutes * 60 and epoch < config.epochs:
+            save_checkpoint(last, model, optimizer, scheduler, config, epoch, best, history)
+            last_saved = time.time()
     print(f"best validation MAE (regions): {best:.4f}", flush=True)
 
     # Predictions of the selected model for the held-out scans; IDs first (derived folder only)
@@ -143,3 +197,4 @@ def run(config: Config, out_dir: Path) -> None:
     held_out = tables["validation"][["ID", "scan_date"]]
     pd.concat([held_out, pd.DataFrame(predicted * sd + mean, columns=REGIONS)], axis=1).to_csv(
         out_dir / "predictions_validation.csv", index=False)
+    last.unlink(missing_ok=True)  # training finished: only best.pt is kept
