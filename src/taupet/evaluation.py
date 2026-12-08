@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from taupet.data import REGIONS, ScanDataset
+from taupet.data import REGIONS, ScanDataset, augment
 from taupet.models import ResNet18Regressor
 from taupet.positivity import META_TEMPORAL_THRESHOLD
 from taupet.targets import COMPOSITES, add_composites
@@ -92,12 +92,20 @@ def load_model(checkpoint_path: str, device: str) -> tuple[torch.nn.Module, np.n
 
 
 def predict(model: torch.nn.Module, mean: np.ndarray, sd: np.ndarray, volumes: np.ndarray,
-            device: str, batch_size: int = 8) -> pd.DataFrame:
-    """Predicted regional SUVRs, one row per scan, in the order of ``volumes``."""
+            device: str, batch_size: int = 8, copies: int = 0, seed: int = 0) -> pd.DataFrame:
+    """Predicted regional SUVRs, one row per scan, in the order of ``volumes``.
+
+    With copies > 0, each scan's prediction is the average over the scan itself and that many
+    randomly augmented copies (the training augmentation: small rotations and shifts, smoothing,
+    intensity scaling, noise), so errors that depend on these details partly average out.
+    """
     loader = torch.utils.data.DataLoader(ScanDataset(volumes, np.zeros((len(volumes), len(REGIONS)))),
                                          batch_size=batch_size, num_workers=2)
+    generator = torch.Generator(device=device).manual_seed(seed)
     outputs = []
     with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
         for scans, _ in loader:
-            outputs.append(model(scans.to(device)).float().cpu().numpy())
+            scans = scans.to(device)
+            batch = [model(scans).float()] + [model(augment(scans, generator)).float() for _ in range(copies)]
+            outputs.append(torch.stack(batch).mean(dim=0).cpu().numpy())
     return pd.DataFrame(np.concatenate(outputs) * sd + mean, columns=REGIONS)
