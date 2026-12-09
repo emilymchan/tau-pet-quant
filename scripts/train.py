@@ -24,6 +24,8 @@ parser.add_argument("--arch", default=Config.arch, choices=["resnet18", "vit3din
 parser.add_argument("--epochs", type=int, default=Config.epochs)
 parser.add_argument("--batch-size", type=int, default=Config.batch_size)
 parser.add_argument("--learning-rate", type=float, default=Config.learning_rate)
+parser.add_argument("--weight-decay", type=float, default=Config.weight_decay)
+parser.add_argument("--augment-strength", type=float, default=Config.augment_strength)
 parser.add_argument("--max-scans", type=int, default=None)
 parser.add_argument("--fold", type=int, default=None, help="cross-validation fold to hold out (0-4)")
 parser.add_argument("--checkpoint-minutes", type=float, default=Config.checkpoint_minutes)
@@ -31,7 +33,8 @@ parser.add_argument("--pretrained", default=None, help="path to pretrained weigh
 args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_run.sh passes first
 
 config = Config(run_name=args.run_name, arch=args.arch, epochs=args.epochs, batch_size=args.batch_size,
-                learning_rate=args.learning_rate, max_scans=args.max_scans,
+                learning_rate=args.learning_rate, weight_decay=args.weight_decay,
+                augment_strength=args.augment_strength, max_scans=args.max_scans,
                 pretrained=args.pretrained, fold=args.fold,
                 checkpoint_minutes=args.checkpoint_minutes)
 run_dir = derived_dir() / "runs" / config.run_name

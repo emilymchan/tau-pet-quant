@@ -111,19 +111,26 @@ def _smooth(volume: torch.Tensor, sigma_mm: float) -> torch.Tensor:
     return out[0]
 
 
-def augment(batch: torch.Tensor, generator: torch.Generator | None = None) -> torch.Tensor:
-    """Random rigid transform, smoothing, intensity scaling and noise for a (B, 1, X, Y, Z) batch."""
+def augment(batch: torch.Tensor, generator: torch.Generator | None = None,
+            strength: float = 1.0) -> torch.Tensor:
+    """Random rigid transform, smoothing, intensity scaling and noise for a (B, 1, X, Y, Z) batch.
+
+    strength multiplies the ranges of rotation, smoothing, intensity scaling and noise. Shifts
+    stay as they are: the box leaves little room around the head.
+    """
     n, device = len(batch), batch.device
 
     def uniform(low: float, high: float, *shape: int) -> torch.Tensor:
         return low + (high - low) * torch.rand(*shape, generator=generator, device=device)
 
-    angles = uniform(-MAX_ROTATION_DEG, MAX_ROTATION_DEG, n, 3)
+    max_angle = MAX_ROTATION_DEG * strength
+    angles = uniform(-max_angle, max_angle, n, 3)
     shifts = uniform(-1, 1, n, 3) * torch.tensor(MAX_SHIFT_MM, device=device)
     out = rigid_transform(batch, angles, shifts)
-    sigmas = uniform(0, MAX_SMOOTHING_SIGMA_MM, n)
+    sigmas = uniform(0, MAX_SMOOTHING_SIGMA_MM * strength, n)
     out = torch.stack([_smooth(volume, float(sigma)) if sigma > 0.3 else volume
                        for volume, sigma in zip(out, sigmas)])
-    out = out * uniform(*INTENSITY_SCALE, n)[:, None, None, None, None]
-    noise_sd = uniform(0, MAX_NOISE_SD, n)[:, None, None, None, None]
+    low, high = (1 + (bound - 1) * strength for bound in INTENSITY_SCALE)
+    out = out * uniform(low, high, n)[:, None, None, None, None]
+    noise_sd = uniform(0, MAX_NOISE_SD * strength, n)[:, None, None, None, None]
     return out + noise_sd * torch.randn(out.shape, generator=generator, device=device)

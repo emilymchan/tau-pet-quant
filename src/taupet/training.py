@@ -40,6 +40,7 @@ class Config:
     batch_size: int = 8
     learning_rate: float = 3e-4
     weight_decay: float = 1e-4
+    augment_strength: float = 1.0  # multiplies the augmentation ranges (see data.augment)
     huber_delta: float = 1.0  # in units of each region's training SD
     max_scans: int | None = None  # use only the first scans of each split (quick test runs)
     pretrained: str | None = None  # path to pretrained weights (e.g. MedicalNet); None = from scratch
@@ -160,7 +161,7 @@ def run(config: Config, out_dir: Path) -> None:
         model.train()
         start, losses = time.time(), []
         for scans, standardised in loaders["train"]:
-            scans, standardised = augment(scans.to(device, non_blocking=True)), standardised.to(device)
+            scans, standardised = augment(scans.to(device, non_blocking=True), strength=config.augment_strength), standardised.to(device)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
                 loss = loss_fn(model(scans).float(), standardised)
             optimizer.zero_grad(set_to_none=True)
