@@ -14,7 +14,7 @@ import pandas as pd
 import torch
 
 from taupet.data import REGIONS, ScanDataset, augment
-from taupet.models import ResNet18Regressor
+from taupet.models import ResNet18Regressor, ViTRegressor
 from taupet.positivity import META_TEMPORAL_THRESHOLD
 from taupet.targets import COMPOSITES, add_composites
 
@@ -86,7 +86,8 @@ def bootstrap(ids: pd.Series, statistic: Callable[[np.ndarray], dict[str, float]
 
 def load_model(checkpoint_path: str, device: str) -> tuple[torch.nn.Module, np.ndarray, np.ndarray]:
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)  # our own file
-    model = ResNet18Regressor(len(REGIONS)).to(device)
+    arch = checkpoint["config"].get("arch", "resnet18")  # runs before the ViT option were ResNets
+    model = {"resnet18": ResNet18Regressor, "vit3dino": ViTRegressor}[arch](len(REGIONS)).to(device)
     model.load_state_dict(checkpoint["model"])
     return model.eval(), checkpoint["mean"], checkpoint["sd"]
 

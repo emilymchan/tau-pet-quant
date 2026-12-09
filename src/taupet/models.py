@@ -67,13 +67,21 @@ class ResNet18Regressor(nn.Module):
 
 
 class ViTRegressor(nn.Module):
-    """3DINO-ViT (ViT-L, 16-voxel patches; Xu et al. 2025) with a linear head on the class token and
-    the mean patch token. Needs the 3DINO code on the Python path (github.com/AICONSlab/3DINO; its
-    CC BY-NC-ND licence allows use but not sharing changed versions, so it is not part of this repo)
-    and its weights from huggingface.co/AICONSlab/3DINO-ViT.
+    """3DINO-ViT (ViT-L, 16-voxel patches; Xu et al. 2025) with one learned query per region.
+    Needs the 3DINO code on the Python path (github.com/AICONSlab/3DINO; its CC BY-NC-ND licence
+    allows use but not sharing changed versions, so it is not part of this repo) and its weights
+    from huggingface.co/AICONSlab/3DINO-ViT.
 
     The positional embeddings were learnt for 112-voxel cubes (7 x 7 x 7 patches); 3DINO
     interpolates them to other box shapes (our 160 x 160 x 128 box: 10 x 10 x 8 patches).
+
+    Readout: each region has a learned query vector that attends over the patch tokens (one
+    cross-attention layer), so each region can draw on the patches it needs; a shared linear
+    layer turns each region's result into its value.
+    Input scaling: one fixed linear map for all scans, 0 -> -1 and input_scale -> 1, no clipping.
+    input_scale is set from the training scans (training.run) and saved with the weights.
+    (The first ViT run, vit3dino_cv, used a linear head on the class token + mean patch token and
+    per-scan percentile scaling: commit ff54f84.)
     """
 
     def __init__(self, n_outputs: int):
@@ -84,7 +92,13 @@ class ViTRegressor(nn.Module):
         # Settings of 3DINO's released model (configs/ssl3d_default_config.yaml, high-res crops)
         self.backbone = vit_large_3d(img_size=112, init_values=1e-5, ffn_layer="mlp", block_chunks=4,
                                      qkv_bias=True, proj_bias=True, ffn_bias=True)
-        self.head = nn.Linear(2 * self.backbone.embed_dim, n_outputs)
+        dim = self.backbone.embed_dim
+        self.queries = nn.Parameter(torch.randn(n_outputs, dim) * 0.02)
+        self.attend = nn.MultiheadAttention(dim, num_heads=16, batch_first=True)
+        self.norm = nn.LayerNorm(dim)
+        self.head = nn.Linear(dim, 1)
+        self.register_buffer("input_scale", torch.tensor(1.0))
+        self.frozen = False  # True: backbone not trained (run without gradients, faster)
 
     def load_pretrained(self, path: str) -> tuple[int, int]:
         """Load the 3DINO teacher weights into the backbone; every backbone tensor must be found.
@@ -101,15 +115,12 @@ class ViTRegressor(nn.Module):
         return len(own), len(self.state_dict())
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # 3DINO's input scaling: each scan's 0.05th-99.95th percentile range mapped to [-1, 1]
-        flat = x.flatten(1).float()
-        n = flat.shape[1]
-        low = flat.kthvalue(max(1, round(0.0005 * n)), dim=1).values.view(-1, 1, 1, 1, 1)
-        high = flat.kthvalue(round(0.9995 * n), dim=1).values.view(-1, 1, 1, 1, 1)
-        x = ((x - low) / (high - low)).clamp(0, 1) * 2 - 1
-        tokens = self.backbone.forward_features(x)
-        features = torch.cat([tokens["x_norm_clstoken"], tokens["x_norm_patchtokens"].mean(dim=1)], dim=1)
-        return self.head(features)
+        x = x / self.input_scale * 2 - 1
+        with torch.set_grad_enabled(torch.is_grad_enabled() and not self.frozen):
+            tokens = self.backbone.forward_features(x)["x_norm_patchtokens"]
+        queries = self.queries.expand(len(x), -1, -1)
+        attended, _ = self.attend(queries, tokens, tokens, need_weights=False)
+        return self.head(self.norm(attended + queries))[..., 0]
 
 
 def _fused_attention(self, x: torch.Tensor, attn_bias=None, return_attn: bool = False) -> torch.Tensor:

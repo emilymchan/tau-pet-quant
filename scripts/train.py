@@ -24,6 +24,9 @@ parser.add_argument("--arch", default=Config.arch, choices=["resnet18", "vit3din
 parser.add_argument("--epochs", type=int, default=Config.epochs)
 parser.add_argument("--batch-size", type=int, default=Config.batch_size)
 parser.add_argument("--learning-rate", type=float, default=Config.learning_rate)
+parser.add_argument("--backbone-learning-rate", type=float, default=None,
+                    help="ViT only: learning rate of the pretrained backbone (0 = frozen)")
+parser.add_argument("--warmup-epochs", type=int, default=Config.warmup_epochs)
 parser.add_argument("--weight-decay", type=float, default=Config.weight_decay)
 parser.add_argument("--augment-strength", type=float, default=Config.augment_strength)
 parser.add_argument("--max-scans", type=int, default=None)
@@ -34,6 +37,7 @@ args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_r
 
 config = Config(run_name=args.run_name, arch=args.arch, epochs=args.epochs, batch_size=args.batch_size,
                 learning_rate=args.learning_rate, weight_decay=args.weight_decay,
+                backbone_learning_rate=args.backbone_learning_rate, warmup_epochs=args.warmup_epochs,
                 augment_strength=args.augment_strength, max_scans=args.max_scans,
                 pretrained=args.pretrained, fold=args.fold,
                 checkpoint_minutes=args.checkpoint_minutes)

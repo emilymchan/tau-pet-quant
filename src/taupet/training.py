@@ -17,9 +17,11 @@ are lost); last.pt is deleted once training finishes.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +41,8 @@ class Config:
     epochs: int = 100
     batch_size: int = 8
     learning_rate: float = 3e-4
+    backbone_learning_rate: float | None = None  # ViT only: None = learning_rate; 0 = frozen
+    warmup_epochs: int = 0  # learning rate rises linearly over these passes, then cosine decay
     weight_decay: float = 1e-4
     augment_strength: float = 1.0  # multiplies the augmentation ranges (see data.augment)
     huber_delta: float = 1.0  # in units of each region's training SD
@@ -82,6 +86,34 @@ def _predict(model: torch.nn.Module, loader, loss_fn, device: str) -> tuple[np.n
 
 
 LAST = "last.pt"
+
+
+def input_scale(volumes: np.ndarray) -> float:
+    """Fixed ViT input scale: the median over scans of each scan's 99.95th percentile, so a
+    typical scan spans 3DINO's input range while every scan gets the same factor."""
+    return float(np.median([np.percentile(volume, 99.95) for volume in volumes]))
+
+
+def parameter_groups(model: torch.nn.Module, config: Config) -> list[dict]:
+    """One group with the main learning rate; for the ViT, the pretrained backbone gets its own
+    learning rate (backbone_learning_rate), and 0 freezes it."""
+    if config.arch != "vit3dino" or config.backbone_learning_rate is None:
+        return [{"params": list(model.parameters())}]
+    backbone = list(model.backbone.parameters())
+    rest = [p for name, p in model.named_parameters() if not name.startswith("backbone.")]
+    if config.backbone_learning_rate == 0:
+        model.backbone.requires_grad_(False)
+        model.frozen = True
+        return [{"params": rest}]
+    return [{"params": backbone, "lr": config.backbone_learning_rate}, {"params": rest}]
+
+
+def warmup_cosine(step: int, warmup: int, total: int) -> float:
+    """Learning-rate factor: linear rise over `warmup` steps, then cosine decay to 0 at `total`
+    (with warmup=0, the same as CosineAnnealingLR)."""
+    if step < warmup:
+        return (step + 1) / warmup
+    return 0.5 * (1 + math.cos(math.pi * (step - warmup) / (total - warmup)))
 
 
 def _setting(config: Config) -> dict:
@@ -146,8 +178,15 @@ def run(config: Config, out_dir: Path) -> None:
         loaded, total = model.load_pretrained(config.pretrained)
         print(f"pretrained weights: loaded {loaded} of {total} tensors", flush=True)
     model = model.to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs * len(loaders["train"]))
+    if config.arch == "vit3dino":
+        model.input_scale.fill_(input_scale(volumes["train"]))
+        print(f"input scale (median of training scans' 99.95th percentiles): "
+              f"{model.input_scale.item():.3f}", flush=True)
+    optimizer = torch.optim.AdamW(parameter_groups(model, config), lr=config.learning_rate,
+                                  weight_decay=config.weight_decay)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, partial(
+        warmup_cosine, warmup=config.warmup_epochs * len(loaders["train"]),
+        total=config.epochs * len(loaders["train"])))
     loss_fn = torch.nn.HuberLoss(delta=config.huber_delta)
     best, history, done = float("inf"), [], 0
     if last.exists():

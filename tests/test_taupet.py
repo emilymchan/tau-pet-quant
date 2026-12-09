@@ -341,3 +341,24 @@ def test_job_helpers(tmp_path, monkeypatch):
     log_to(tmp_path / "run" / "train.log")
     print("epoch 1: done", flush=True)
     assert "epoch 1: done" in (tmp_path / "run" / "train.log").read_text()
+
+
+def test_warmup_cosine_without_warmup_matches_cosine_annealing():
+    from functools import partial
+
+    import torch
+
+    from taupet.training import warmup_cosine
+    rates = []
+    for make in (lambda o: torch.optim.lr_scheduler.CosineAnnealingLR(o, T_max=50),
+                 lambda o: torch.optim.lr_scheduler.LambdaLR(o, partial(warmup_cosine, warmup=0, total=50))):
+        optimizer = torch.optim.SGD([torch.zeros(1, requires_grad=True)], lr=0.1)
+        scheduler, seen = make(optimizer), []
+        for _ in range(50):
+            seen.append(optimizer.param_groups[0]["lr"])
+            optimizer.step()
+            scheduler.step()
+        rates.append(seen)
+    assert np.allclose(rates[0], rates[1])
+    warm = [warmup_cosine(step, warmup=10, total=50) for step in range(50)]
+    assert np.isclose(warm[0], 0.1) and np.isclose(warm[9], 1.0) and warm[10] == 1.0 and warm[-1] < 0.01
