@@ -362,3 +362,20 @@ def test_warmup_cosine_without_warmup_matches_cosine_annealing():
     assert np.allclose(rates[0], rates[1])
     warm = [warmup_cosine(step, warmup=10, total=50) for step in range(50)]
     assert np.isclose(warm[0], 0.1) and np.isclose(warm[9], 1.0) and warm[10] == 1.0 and warm[-1] < 0.01
+
+
+def test_logged_change_agreement_matches_reported_measure():
+    from taupet.data import REGIONS
+    from taupet.evaluation import annualised_change
+    from taupet.training import change_agreement, with_followup
+    rng = np.random.default_rng(0)
+    table = pd.DataFrame({"ID": ["sub-9997", "sub-9999", "sub-9999", "sub-9998", "sub-9999", "sub-9998",
+                                 "sub-9996", "sub-9996"],
+                          "scan_date": pd.to_datetime(["2020-01-01", "2023-06-01", "2020-03-01", "2021-01-01",
+                                                       "2021-09-01", "2019-05-01", "2018-01-01", "2022-02-01"])})
+    assert [list(rows) for rows in with_followup(table)] == [[6, 7], [5, 3], [2, 4, 1]]
+    true, predicted = rng.uniform(1, 2, (2, len(table), len(REGIONS)))
+    reported = [annualised_change(add_composites(pd.DataFrame(v, columns=REGIONS)).assign(**table), ["temporal_meta"])
+                for v in (predicted, true)]
+    expected = np.corrcoef(reported[0]["temporal_meta"], reported[1]["temporal_meta"])[0, 1]
+    assert np.isclose(change_agreement(predicted, true, table), expected)

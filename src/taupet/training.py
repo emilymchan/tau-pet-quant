@@ -7,7 +7,10 @@ model's predictions for the held-out scans are saved as predictions_validation.c
 Targets are the 68 DK regional SUVRs, standardised per region with the training set's mean and
 SD (stored in the checkpoint). Loss: Huber on standardised targets. Each epoch ends with the
 validation error in SUVR units, for the regions and for our composites computed from the
-predicted regions; the checkpoint with the lowest mean regional error is kept.
+predicted regions; the checkpoint with the lowest mean regional error is kept. Also logged:
+the change between each validation participant's first and last scan (the paired-scan loss on
+it, and the correlation of annualised meta-temporal change), and all validation predictions per
+epoch (validation_by_epoch.npy), so other ways of choosing the epoch can be tried afterwards.
 
 Resuming: every ``checkpoint_minutes`` the full training state is saved to last.pt. Submitting
 the same command again continues after the last saved epoch (at most that many minutes of work
@@ -28,7 +31,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from taupet.data import REGIONS, ScanDataset, augment, load_volumes, scan_table
+from taupet.data import REGIONS, PairDataset, ScanDataset, augment, load_volumes, scan_table
 from taupet.models import ResNet18Regressor, ViTRegressor
 from taupet.splits import load_folds
 from taupet.targets import add_composites
@@ -46,6 +49,7 @@ class Config:
     weight_decay: float = 1e-4
     augment_strength: float = 1.0  # multiplies the augmentation ranges (see data.augment)
     huber_delta: float = 1.0  # in units of each region's training SD
+    pair_weight: float = 0.0  # weight of the paired-scan (change) loss; 0 = off
     max_scans: int | None = None  # use only the first scans of each split (quick test runs)
     pretrained: str | None = None  # path to pretrained weights (e.g. MedicalNet); None = from scratch
     seed: int = 0
@@ -60,6 +64,23 @@ def validation_errors(predicted: np.ndarray, true: np.ndarray) -> dict[str, floa
     for name in frames[0].columns.difference(REGIONS):
         errors[name] = float((frames[0][name] - frames[1][name]).abs().mean())
     return errors
+
+
+def with_followup(table: pd.DataFrame) -> list[np.ndarray]:
+    """Row positions of each participant with 2+ scans, sorted by scan date."""
+    dates = table["scan_date"].to_numpy()
+    return [rows[np.argsort(dates[rows])] for rows in table.groupby("ID").indices.values() if len(rows) >= 2]
+
+
+def change_agreement(predicted: np.ndarray, true: np.ndarray, table: pd.DataFrame) -> float:
+    """Correlation of predicted and true annualised meta-temporal change, first to last scan."""
+    meta = [add_composites(pd.DataFrame(v, columns=REGIONS))["temporal_meta"].to_numpy()
+            for v in (predicted, true)]
+    pairs = np.array([[rows[0], rows[-1]] for rows in with_followup(table)], dtype=int).reshape(-1, 2)
+    years = (table["scan_date"].to_numpy()[pairs[:, 1]] - table["scan_date"].to_numpy()[pairs[:, 0]]) \
+        / np.timedelta64(1, "D") / 365.25
+    change = [(m[pairs[:, 1]] - m[pairs[:, 0]]) / years for m in meta]
+    return float(np.corrcoef(*change)[0, 1])
 
 
 def training_tables(config: Config) -> dict[str, pd.DataFrame]:
@@ -173,6 +194,27 @@ def run(config: Config, out_dir: Path) -> None:
         shuffle=split == "train", num_workers=2, pin_memory=True, drop_last=split == "train")
         for split in tables}
 
+    # Change between two scans of one participant, per region, in units of the SD of
+    # first-to-last differences in the training scans. Logged on validation every epoch.
+    # Paired-scan loss (pair_weight > 0): extra training batches of two scans per participant,
+    # scored on the predicted vs true change.
+    standardised_train = (targets["train"] - mean) / sd
+    participants = with_followup(tables["train"])
+    difference_sd = torch.tensor(np.std([standardised_train[rows[-1]] - standardised_train[rows[0]]
+                                         for rows in participants], axis=0), device=device)
+    first_last = np.array([[rows[0], rows[-1]] for rows in with_followup(tables["validation"])],
+                          dtype=int).reshape(-1, 2)
+    validation_change = torch.tensor((targets["validation"][first_last[:, 1]] - targets["validation"][
+        first_last[:, 0]]) / sd, device=device) / difference_sd
+    pairs, pair_loader = None, None
+    if config.pair_weight > 0:
+        pairs = PairDataset(volumes["train"], standardised_train, participants)
+        pair_loader = torch.utils.data.DataLoader(pairs, batch_size=config.batch_size // 2, shuffle=True,
+                                                  num_workers=2, pin_memory=True, drop_last=True)
+        print(f"paired-scan loss: {len(participants)} participants with 2+ scans, "
+              f"{len(pair_loader)} pair batches per pass", flush=True)
+    steps_per_pass = len(loaders["train"]) + (len(pair_loader) if pair_loader else 0)
+
     model = {"resnet18": ResNet18Regressor, "vit3dino": ViTRegressor}[config.arch](len(REGIONS))
     if config.pretrained:
         loaded, total = model.load_pretrained(config.pretrained)
@@ -185,8 +227,7 @@ def run(config: Config, out_dir: Path) -> None:
     optimizer = torch.optim.AdamW(parameter_groups(model, config), lr=config.learning_rate,
                                   weight_decay=config.weight_decay)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, partial(
-        warmup_cosine, warmup=config.warmup_epochs * len(loaders["train"]),
-        total=config.epochs * len(loaders["train"])))
+        warmup_cosine, warmup=config.warmup_epochs * steps_per_pass, total=config.epochs * steps_per_pass))
     loss_fn = torch.nn.HuberLoss(delta=config.huber_delta)
     best, history, done = float("inf"), [], 0
     if last.exists():
@@ -194,34 +235,71 @@ def run(config: Config, out_dir: Path) -> None:
         if (out_dir / "best_validation.json").exists():  # best.pt may be from after the checkpoint
             best = min(best, json.loads((out_dir / "best_validation.json").read_text())["regions"])
         print(f"resuming after epoch {done} (from {LAST})", flush=True)
+    # Validation predictions after every epoch (epochs x scans x regions), so measures that are
+    # not used for selection, such as change agreement, can be followed over training.
+    by_epoch_path = out_dir / "validation_by_epoch.npy"
+    by_epoch = list(np.load(by_epoch_path)[:done]) if done else []
     last_saved = time.time()
 
     for epoch in range(done + 1, config.epochs + 1):
         model.train()
-        start, losses = time.time(), []
-        for scans, standardised in loaders["train"]:
-            scans, standardised = augment(scans.to(device, non_blocking=True), strength=config.augment_strength), standardised.to(device)
+        start, losses, change_losses = time.time(), [], []
+        kinds = ["scans"] * len(loaders["train"])
+        if pairs is not None:
+            rng = np.random.default_rng((config.seed, epoch))  # same pairs if a run is resumed
+            pairs.draw(rng)
+            kinds += ["pairs"] * len(pair_loader)
+            rng.shuffle(kinds)
+            pair_batches = iter(pair_loader)
+        scan_batches = iter(loaders["train"])
+        for kind in kinds:
+            if kind == "scans":
+                scans, standardised = next(scan_batches)
+            else:
+                earlier, later, target_earlier, target_later = next(pair_batches)
+                n = len(earlier)
+                scans, standardised = torch.cat([earlier, later]), torch.cat([target_earlier, target_later])
+            scans = augment(scans.to(device, non_blocking=True), strength=config.augment_strength)
+            standardised = standardised.to(device)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                loss = loss_fn(model(scans).float(), standardised)
+                predicted = model(scans).float()
+            loss = loss_fn(predicted, standardised)
+            losses.append(loss.item())
+            if kind == "pairs":
+                change_loss = loss_fn((predicted[n:] - predicted[:n]) / difference_sd,
+                                      (standardised[n:] - standardised[:n]) / difference_sd)
+                change_losses.append(change_loss.item())
+                loss = loss + config.pair_weight * change_loss
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
             scheduler.step()
-            losses.append(loss.item())
         train_seconds = time.time() - start
 
         predicted, validation_loss = _predict(model, loaders["validation"], loss_fn, device)
         errors = validation_errors(predicted * sd + mean, targets["validation"])
+        predicted_change = torch.tensor(predicted[first_last[:, 1]] - predicted[first_last[:, 0]],
+                                        device=device) / difference_sd
+        validation_change_loss = loss_fn(predicted_change, validation_change).item()
+        validation_change_r = change_agreement(predicted * sd + mean, targets["validation"], tables["validation"])
+        by_epoch.append((predicted * sd + mean).astype(np.float32))
+        np.save(by_epoch_path, np.stack(by_epoch))
 
         # Same loss as in training, so the two can be compared (training uses augmented scans).
         history.append({"epoch": epoch, "train_loss": np.mean(losses),
-                        "validation_loss": validation_loss, **errors})
+                        "validation_loss": validation_loss, **errors,
+                        "validation_change_loss": validation_change_loss,
+                        "validation_change_r": validation_change_r})
+        if change_losses:  # per-scan train loss above stays comparable with other runs
+            history[-1]["train_change_loss"] = np.mean(change_losses)
         pd.DataFrame(history).to_csv(out_dir / "history.csv", index=False)
         print(f"epoch {epoch}: train loss {np.mean(losses):.4f}, validation loss "
               f"{validation_loss:.4f}, {train_seconds:.0f} s "
               f"({train_seconds / len(losses):.2f} s/batch), peak GPU memory "
               f"{torch.cuda.max_memory_allocated() / 1e9:.1f} GB; validation MAE regions "
-              f"{errors['regions']:.4f}, temporal_meta {errors['temporal_meta']:.4f}", flush=True)
+              f"{errors['regions']:.4f}, temporal_meta {errors['temporal_meta']:.4f}; validation change "
+              f"loss {validation_change_loss:.4f}, r {validation_change_r:.3f}"
+              + (f"; train change loss {np.mean(change_losses):.4f}" if change_losses else ""), flush=True)
         if errors["regions"] < best:
             best = errors["regions"]
             torch.save({"model": model.state_dict(), "mean": mean, "sd": sd, "epoch": epoch,

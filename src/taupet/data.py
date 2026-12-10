@@ -67,6 +67,29 @@ class ScanDataset(torch.utils.data.Dataset):
         return torch.from_numpy(self.volumes[i].astype(np.float32))[None], torch.from_numpy(self.targets[i])
 
 
+class PairDataset(torch.utils.data.Dataset):
+    """Two scans of the same participant (earlier, later) and their targets, for the paired-scan
+    loss. `participants` holds each participant's row numbers in date order (2+ scans each);
+    `draw` picks a new random pair per participant, once per pass."""
+
+    def __init__(self, volumes: np.ndarray, targets: np.ndarray, participants: list[np.ndarray]):
+        self.volumes, self.targets, self.participants = volumes, targets.astype(np.float32), participants
+        self.pairs: list[tuple[int, int]] = []
+
+    def draw(self, rng: np.random.Generator) -> None:
+        self.pairs = [tuple(rows[np.sort(rng.choice(len(rows), 2, replace=False))])
+                      for rows in self.participants]
+
+    def __len__(self) -> int:
+        return len(self.participants)
+
+    def __getitem__(self, k: int) -> tuple[torch.Tensor, ...]:
+        earlier, later = self.pairs[k]
+        scan = lambda i: torch.from_numpy(self.volumes[i].astype(np.float32))[None]
+        return (scan(earlier), scan(later), torch.from_numpy(self.targets[earlier]),
+                torch.from_numpy(self.targets[later]))
+
+
 def _rotation(angles: torch.Tensor) -> torch.Tensor:
     """(B, 3) angles in radians -> (B, 3, 3) rotation matrices (about x, then y, then z)."""
     c, s = torch.cos(angles), torch.sin(angles)
