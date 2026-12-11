@@ -36,17 +36,23 @@ def box_affine(centre_mm: np.ndarray) -> np.ndarray:
     return affine
 
 
+def place_box(data: np.ndarray, affine: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Head mask, box centre (scanner mm), head top (mm) and head threshold of an image (steps 1-2).
+    Also used to place the template atlas in the box (taupet.atlas)."""
+    threshold = HEAD_FRACTION * np.percentile(data, 99)
+    head = data > threshold
+    head_mm = nib.affines.apply_affine(affine, np.argwhere(head))  # scanner coordinates
+    centre = head_mm.mean(axis=0)
+    top = np.percentile(head_mm[:, 2], 99.9)  # top of the head; percentile ignores stray voxels
+    centre[2] = top + TOP_MARGIN_MM - (BOX_SHAPE[2] - 1) / 2 * VOXEL_MM
+    return head, centre, float(top), float(threshold)
+
+
 def harmonise(path: str | Path) -> tuple[np.ndarray, dict[str, float]]:
     """Harmonised volume (float32, BOX_SHAPE) and check values for one raw PET file."""
     image = nib.funcs.squeeze_image(nib.load(str(path)))  # a few ADNI files are stored 4D (..., 1)
     data = image.get_fdata(dtype=np.float32)
-    threshold = HEAD_FRACTION * np.percentile(data, 99)
-    head = data > threshold
-    head_mm = nib.affines.apply_affine(image.affine, np.argwhere(head))  # scanner coordinates
-    centre = head_mm.mean(axis=0)
-    top = np.percentile(head_mm[:, 2], 99.9)  # top of the head; percentile ignores stray voxels
-    centre[2] = top + TOP_MARGIN_MM - (BOX_SHAPE[2] - 1) / 2 * VOXEL_MM
-
+    head, centre, top, threshold = place_box(data, image.affine)
     box = resample_from_to(image, (BOX_SHAPE, box_affine(centre)), order=1, cval=0.0)
     volume = box.get_fdata(dtype=np.float32)
     head_in_box = volume > threshold

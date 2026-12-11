@@ -7,7 +7,8 @@ model's predictions for the held-out scans are saved as predictions_validation.c
 Targets are the 68 DK regional SUVRs, standardised per region with the training set's mean and
 SD (stored in the checkpoint). Loss: Huber on standardised targets. Each epoch ends with the
 validation error in SUVR units, for the regions and for our composites computed from the
-predicted regions; the checkpoint with the lowest mean regional error is kept. Also logged:
+predicted regions; the checkpoint with the lowest mean regional error is kept (over trained
+regions only, if some are held out: readout="template", see taupet.atlas). Also logged:
 the change between each validation participant's first and last scan (the paired-scan loss on
 it, and the correlation of annualised meta-temporal change), and all validation predictions per
 epoch (validation_by_epoch.npy), so other ways of choosing the epoch can be tried afterwards.
@@ -31,6 +32,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from taupet.atlas import describe, dk_in_box, sample_unions, touching
 from taupet.data import REGIONS, PairDataset, ScanDataset, augment, load_volumes, scan_table
 from taupet.models import ResNet18Regressor, ViTRegressor
 from taupet.splits import load_folds
@@ -50,6 +52,9 @@ class Config:
     augment_strength: float = 1.0  # multiplies the augmentation ranges (see data.augment)
     huber_delta: float = 1.0  # in units of each region's training SD
     pair_weight: float = 0.0  # weight of the paired-scan (change) loss; 0 = off
+    readout: str = "learned"  # ViT: "learned" (one free query per region) or "template" (taupet.atlas)
+    held_out_regions: tuple[str, ...] = ()  # template readout: regions left out of the loss and selection
+    union_queries: int = 0  # template readout: random unions of touching trained regions per batch
     max_scans: int | None = None  # use only the first scans of each split (quick test runs)
     pretrained: str | None = None  # path to pretrained weights (e.g. MedicalNet); None = from scratch
     seed: int = 0
@@ -188,7 +193,17 @@ def run(config: Config, out_dir: Path) -> None:
     print(f"loaded {sum(len(v) for v in volumes.values())} scans in {time.time() - start:.0f} s", flush=True)
 
     targets = {split: table[REGIONS].to_numpy(np.float32) for split, table in tables.items()}
-    mean, sd = targets["train"].mean(axis=0), targets["train"].std(axis=0)
+    # Trained regions: all but the held-out ones, which the template readout predicts without
+    # ever seeing them in the loss or in the choice of epoch.
+    trained = np.array([region not in config.held_out_regions for region in REGIONS])
+    if config.held_out_regions and (config.readout != "template" or not set(config.held_out_regions) <= set(REGIONS)):
+        raise SystemExit("held_out_regions needs readout='template' and DK region names")
+    trained_gpu = torch.tensor(trained, device=device)
+    if config.readout == "template":  # one scale for all regions: an unseen region has no own mean and SD
+        mean = np.full(len(REGIONS), targets["train"][:, trained].mean(), dtype=np.float32)
+        sd = np.full(len(REGIONS), targets["train"][:, trained].std(), dtype=np.float32)
+    else:
+        mean, sd = targets["train"].mean(axis=0), targets["train"].std(axis=0)
     loaders = {split: torch.utils.data.DataLoader(
         ScanDataset(volumes[split], (targets[split] - mean) / sd), batch_size=config.batch_size,
         shuffle=split == "train", num_workers=2, pin_memory=True, drop_last=split == "train")
@@ -215,7 +230,19 @@ def run(config: Config, out_dir: Path) -> None:
               f"{len(pair_loader)} pair batches per pass", flush=True)
     steps_per_pass = len(loaders["train"]) + (len(pair_loader) if pair_loader else 0)
 
-    model = {"resnet18": ResNet18Regressor, "vit3dino": ViTRegressor}[config.arch](len(REGIONS))
+    if config.union_queries and config.readout != "template":
+        raise SystemExit("union_queries needs readout='template'")
+    if config.readout == "template":
+        if config.arch != "vit3dino":
+            raise SystemExit("the template readout needs arch='vit3dino'")
+        labels, label_ids = dk_in_box()
+        label_ids = [label_ids[region] for region in REGIONS]
+        model = ViTRegressor(len(REGIONS), torch.tensor(describe(labels, label_ids)))
+        if config.union_queries:  # unions of trained regions only (docs: region_queries_spec.md, section 6)
+            near = touching(labels, label_ids) & trained[:, None] & trained[None, :]
+            region_voxels = np.array([(labels == label).sum() for label in label_ids], dtype=float)
+    else:
+        model = {"resnet18": ResNet18Regressor, "vit3dino": ViTRegressor}[config.arch](len(REGIONS))
     if config.pretrained:
         loaded, total = model.load_pretrained(config.pretrained)
         print(f"pretrained weights: loaded {loaded} of {total} tensors", flush=True)
@@ -233,7 +260,8 @@ def run(config: Config, out_dir: Path) -> None:
     if last.exists():
         done, best, history = load_checkpoint(last, model, optimizer, scheduler, config)
         if (out_dir / "best_validation.json").exists():  # best.pt may be from after the checkpoint
-            best = min(best, json.loads((out_dir / "best_validation.json").read_text())["regions"])
+            saved = json.loads((out_dir / "best_validation.json").read_text())
+            best = min(best, saved.get("selection", saved["regions"]))  # runs before held-out regions: "regions"
         print(f"resuming after epoch {done} (from {LAST})", flush=True)
     # Validation predictions after every epoch (epochs x scans x regions), so measures that are
     # not used for selection, such as change agreement, can be followed over training.
@@ -252,6 +280,7 @@ def run(config: Config, out_dir: Path) -> None:
             rng.shuffle(kinds)
             pair_batches = iter(pair_loader)
         scan_batches = iter(loaders["train"])
+        union_rng = np.random.default_rng((config.seed, epoch, 1))  # same unions if a run is resumed
         for kind in kinds:
             if kind == "scans":
                 scans, standardised = next(scan_batches)
@@ -261,13 +290,22 @@ def run(config: Config, out_dir: Path) -> None:
                 scans, standardised = torch.cat([earlier, later]), torch.cat([target_earlier, target_later])
             scans = augment(scans.to(device, non_blocking=True), strength=config.augment_strength)
             standardised = standardised.to(device)
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                predicted = model(scans).float()
-            loss = loss_fn(predicted, standardised)
+            if config.union_queries:  # regions and unions together; union target = volume-weighted mean
+                unions = torch.tensor(sample_unions(near, region_voxels, config.union_queries, union_rng),
+                                      dtype=torch.float32, device=device)
+                with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                    everything = model(scans, torch.cat([model.descriptions, unions @ model.descriptions])).float()
+                predicted = everything[:, :len(REGIONS)]
+                loss = loss_fn(torch.cat([predicted[:, trained_gpu], everything[:, len(REGIONS):]], dim=1),
+                               torch.cat([standardised[:, trained_gpu], standardised @ unions.T], dim=1))
+            else:
+                with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                    predicted = model(scans).float()
+                loss = loss_fn(predicted[:, trained_gpu], standardised[:, trained_gpu])
             losses.append(loss.item())
             if kind == "pairs":
-                change_loss = loss_fn((predicted[n:] - predicted[:n]) / difference_sd,
-                                      (standardised[n:] - standardised[:n]) / difference_sd)
+                change_loss = loss_fn(((predicted[n:] - predicted[:n]) / difference_sd)[:, trained_gpu],
+                                      ((standardised[n:] - standardised[:n]) / difference_sd)[:, trained_gpu])
                 change_losses.append(change_loss.item())
                 loss = loss + config.pair_weight * change_loss
             optimizer.zero_grad(set_to_none=True)
@@ -278,6 +316,8 @@ def run(config: Config, out_dir: Path) -> None:
 
         predicted, validation_loss = _predict(model, loaders["validation"], loss_fn, device)
         errors = validation_errors(predicted * sd + mean, targets["validation"])
+        # Epoch choice: mean regional error over trained regions (= errors["regions"] if none held out)
+        errors["selection"] = float(np.abs(predicted * sd + mean - targets["validation"])[:, trained].mean())
         predicted_change = torch.tensor(predicted[first_last[:, 1]] - predicted[first_last[:, 0]],
                                         device=device) / difference_sd
         validation_change_loss = loss_fn(predicted_change, validation_change).item()
@@ -300,15 +340,15 @@ def run(config: Config, out_dir: Path) -> None:
               f"{errors['regions']:.4f}, temporal_meta {errors['temporal_meta']:.4f}; validation change "
               f"loss {validation_change_loss:.4f}, r {validation_change_r:.3f}"
               + (f"; train change loss {np.mean(change_losses):.4f}" if change_losses else ""), flush=True)
-        if errors["regions"] < best:
-            best = errors["regions"]
+        if errors["selection"] < best:
+            best = errors["selection"]
             torch.save({"model": model.state_dict(), "mean": mean, "sd": sd, "epoch": epoch,
                         "config": asdict(config), "validation_errors": errors}, out_dir / "best.pt")
             (out_dir / "best_validation.json").write_text(json.dumps({"epoch": epoch, **errors}, indent=1))
         if time.time() - last_saved > config.checkpoint_minutes * 60 and epoch < config.epochs:
             save_checkpoint(last, model, optimizer, scheduler, config, epoch, best, history)
             last_saved = time.time()
-    print(f"best validation MAE (regions): {best:.4f}", flush=True)
+    print(f"best validation MAE (trained regions): {best:.4f}", flush=True)
 
     # Predictions of the selected model for the held-out scans; IDs first (derived folder only)
     model.load_state_dict(torch.load(out_dir / "best.pt", map_location=device, weights_only=False)["model"])

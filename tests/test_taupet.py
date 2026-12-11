@@ -379,3 +379,45 @@ def test_logged_change_agreement_matches_reported_measure():
                 for v in (predicted, true)]
     expected = np.corrcoef(reported[0]["temporal_meta"], reported[1]["temporal_meta"])[0, 1]
     assert np.isclose(change_agreement(predicted, true, table), expected)
+
+
+def test_atlas_placed_like_a_scan_and_described_by_position(tmp_path):
+    import nibabel as nib
+
+    from taupet.atlas import describe, dk_label_ids, labels_in_box
+    from taupet.harmonise import BOX_SHAPE, TOP_MARGIN_MM, VOXEL_MM, place_box
+    affine = np.diag([1.0, 1.0, 1.0, 1.0])
+    affine[:3, 3] = -100  # 1 mm grid, 200 mm cube centred on 0
+    grid = np.stack(np.meshgrid(*[np.arange(200) - 100] * 3, indexing="ij"), axis=-1)
+    head = (np.linalg.norm(grid - [0, 10, 0], axis=-1) < 80).astype(np.float32)  # head centred at y = 10
+    labels = np.zeros((200, 200, 200), dtype=np.int16)
+    labels[95:105, 105:115, 165:175] = 1001  # cube centred at (-0.5, 9.5, 69.5) mm; head top z = 80
+    labels[45:55, 105:115, 165:175] = 2001   # same cube 50 mm to the left
+    in_box = labels_in_box(nib.Nifti1Image(labels, affine), nib.Nifti1Image(head, affine))
+    # Box centred on the head (x 0, y 10); head top (as the rule finds it) TOP_MARGIN_MM below the box top
+    top = place_box(head, affine)[2]
+    found = (np.argwhere(in_box == 1001).mean(axis=0) - (np.array(BOX_SHAPE) - 1) / 2) * VOXEL_MM
+    expected_z = (BOX_SHAPE[2] - 1) / 2 * VOXEL_MM - TOP_MARGIN_MM - top + 69.5
+    assert np.allclose(found, [-0.5, -0.5, expected_z], atol=1.5)
+    a, b = describe(in_box, [1001, 2001])
+    assert a.shape == (128,) and np.abs(a - b).max() > 0.1  # different places, different descriptions
+    assert np.allclose(describe(in_box, [1001])[0], a)
+    lut = tmp_path / "lut.txt"
+    lut.write_text("1000 ctx-lh-unknown 0 0 0 0\n1006 ctx-lh-entorhinal 1 1 1 0\n2035 ctx-rh-insula 1 1 1 0\n"
+                   "11101 ctx_lh_G_and_S_frontomargin 1 1 1 0\n")
+    assert dk_label_ids(lut) == {"lentorhinal": 1006, "rinsula": 2035}
+
+
+def test_unions_join_touching_regions_weighted_by_volume():
+    from taupet.atlas import sample_unions, touching
+    labels = np.zeros((12, 4, 4), dtype=np.int32)
+    labels[0:2], labels[2:5], labels[5:6], labels[9:11] = 1, 2, 3, 4  # chain 1-2-3; 4 apart
+    near = touching(labels, [1, 2, 3, 4])
+    assert near.tolist() == [[False, True, False, False], [True, False, True, False],
+                             [False, True, False, False], [False, False, False, False]]
+    weights = sample_unions(near, np.array([2.0, 3.0, 1.0, 2.0]), 200, np.random.default_rng(0), max_regions=3)
+    assert np.allclose(weights.sum(axis=1), 1) and (weights[:, 3] == 0).all()
+    members = {tuple(np.flatnonzero(row)) for row in weights}
+    assert members == {(0, 1), (1, 2), (0, 1, 2)}  # touching sets only, 2-3 regions
+    row = weights[[tuple(np.flatnonzero(r)) == (0, 1) for r in weights]][0]
+    assert np.allclose(row[:2], [0.4, 0.6])  # volume-weighted

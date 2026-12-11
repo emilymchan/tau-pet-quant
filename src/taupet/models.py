@@ -75,16 +75,19 @@ class ViTRegressor(nn.Module):
     The positional embeddings were learnt for 112-voxel cubes (7 x 7 x 7 patches); 3DINO
     interpolates them to other box shapes (our 160 x 160 x 128 box: 10 x 10 x 8 patches).
 
-    Readout: each region has a learned query vector that attends over the patch tokens (one
+    Readout: each region has a query vector that attends over the patch tokens (one
     cross-attention layer), so each region can draw on the patches it needs; a shared linear
-    layer turns each region's result into its value.
+    layer turns each region's result into its value. The queries are either learned freely, one
+    per region (``descriptions=None``), or computed by a small network from each region's
+    template-mask description (taupet.atlas), so the model can be asked about any region,
+    including ones it was not trained on (``forward(x, descriptions)``).
     Input scaling: one fixed linear map for all scans, 0 -> -1 and input_scale -> 1, no clipping.
     input_scale is set from the training scans (training.run) and saved with the weights.
     (The first ViT run, vit3dino_cv, used a linear head on the class token + mean patch token and
     per-scan percentile scaling: commit ff54f84.)
     """
 
-    def __init__(self, n_outputs: int):
+    def __init__(self, n_outputs: int, descriptions: torch.Tensor | None = None):
         super().__init__()
         from dinov2.layers.attention import MemEffAttention
         from dinov2.models.vision_transformer import vit_large_3d
@@ -93,7 +96,11 @@ class ViTRegressor(nn.Module):
         self.backbone = vit_large_3d(img_size=112, init_values=1e-5, ffn_layer="mlp", block_chunks=4,
                                      qkv_bias=True, proj_bias=True, ffn_bias=True)
         dim = self.backbone.embed_dim
-        self.queries = nn.Parameter(torch.randn(n_outputs, dim) * 0.02)
+        if descriptions is None:
+            self.queries = nn.Parameter(torch.randn(n_outputs, dim) * 0.02)
+        else:
+            self.register_buffer("descriptions", descriptions.float())  # regions trained and predicted
+            self.describe = nn.Sequential(nn.Linear(descriptions.shape[1], dim), nn.GELU(), nn.Linear(dim, dim))
         self.attend = nn.MultiheadAttention(dim, num_heads=16, batch_first=True)
         self.norm = nn.LayerNorm(dim)
         self.head = nn.Linear(dim, 1)
@@ -114,11 +121,17 @@ class ViTRegressor(nn.Module):
         self.backbone.load_state_dict({k: state[k] for k in own})
         return len(own), len(self.state_dict())
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, descriptions: torch.Tensor | None = None) -> torch.Tensor:
+        """Values (batch, regions); with the template readout, for ``descriptions`` if given,
+        otherwise for the stored regions."""
         x = x / self.input_scale * 2 - 1
         with torch.set_grad_enabled(torch.is_grad_enabled() and not self.frozen):
             tokens = self.backbone.forward_features(x)["x_norm_patchtokens"]
-        queries = self.queries.expand(len(x), -1, -1)
+        if hasattr(self, "queries"):
+            queries = self.queries
+        else:
+            queries = self.describe(self.descriptions if descriptions is None else descriptions.to(x.device))
+        queries = queries.expand(len(x), -1, -1)
         attended, _ = self.attend(queries, tokens, tokens, need_weights=False)
         return self.head(self.norm(attended + queries))[..., 0]
 

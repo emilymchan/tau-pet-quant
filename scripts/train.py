@@ -29,6 +29,12 @@ parser.add_argument("--backbone-learning-rate", type=float, default=None,
 parser.add_argument("--warmup-epochs", type=int, default=Config.warmup_epochs)
 parser.add_argument("--pair-weight", type=float, default=Config.pair_weight,
                     help="weight of the paired-scan (change) loss; 0 = off")
+parser.add_argument("--readout", default=Config.readout, choices=["learned", "template"],
+                    help="ViT: one learned query per region, or queries from template masks (taupet.atlas)")
+parser.add_argument("--held-out-regions", nargs="*", default=[],
+                    help="template readout: DK regions (e.g. lparahippocampal) left out of training")
+parser.add_argument("--union-queries", type=int, default=Config.union_queries,
+                    help="template readout: random unions of touching trained regions per batch (0 = off)")
 parser.add_argument("--weight-decay", type=float, default=Config.weight_decay)
 parser.add_argument("--augment-strength", type=float, default=Config.augment_strength)
 parser.add_argument("--max-scans", type=int, default=None)
@@ -40,7 +46,8 @@ args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_r
 config = Config(run_name=args.run_name, arch=args.arch, epochs=args.epochs, batch_size=args.batch_size,
                 learning_rate=args.learning_rate, weight_decay=args.weight_decay,
                 backbone_learning_rate=args.backbone_learning_rate, warmup_epochs=args.warmup_epochs,
-                pair_weight=args.pair_weight,
+                pair_weight=args.pair_weight, readout=args.readout,
+                held_out_regions=tuple(args.held_out_regions), union_queries=args.union_queries,
                 augment_strength=args.augment_strength, max_scans=args.max_scans,
                 pretrained=args.pretrained, fold=args.fold,
                 checkpoint_minutes=args.checkpoint_minutes)

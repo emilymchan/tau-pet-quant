@@ -87,7 +87,9 @@ def bootstrap(ids: pd.Series, statistic: Callable[[np.ndarray], dict[str, float]
 def load_model(checkpoint_path: str, device: str) -> tuple[torch.nn.Module, np.ndarray, np.ndarray]:
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)  # our own file
     arch = checkpoint["config"].get("arch", "resnet18")  # runs before the ViT option were ResNets
-    model = {"resnet18": ResNet18Regressor, "vit3dino": ViTRegressor}[arch](len(REGIONS)).to(device)
+    descriptions = checkpoint["model"].get("descriptions")  # template readout (taupet.atlas)
+    model = (ViTRegressor(len(REGIONS), descriptions) if descriptions is not None else
+             {"resnet18": ResNet18Regressor, "vit3dino": ViTRegressor}[arch](len(REGIONS))).to(device)
     model.load_state_dict(checkpoint["model"])
     return model.eval(), checkpoint["mean"], checkpoint["sd"]
 
