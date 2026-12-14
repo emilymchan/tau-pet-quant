@@ -1,5 +1,7 @@
 """Train a regional SUVR model on ADNI train, select it on ADNI validation (never test or A4).
 
+With ``all_data`` (final model), train + validation are all used for training, for a fixed number
+of epochs, and the last epoch is saved as final.pt (no selection, no held-out predictions).
 With ``fold`` set, train + validation are pooled and split into cross-validation folds instead:
 the model trains on the other folds and is selected on this one. Either way, the selected
 model's predictions for the held-out scans are saved as predictions_validation.csv.
@@ -59,6 +61,7 @@ class Config:
     pretrained: str | None = None  # path to pretrained weights (e.g. MedicalNet); None = from scratch
     seed: int = 0
     fold: int | None = None  # cross-validation fold held out; None = the fixed validation split
+    all_data: bool = False  # final model: all ADNI train + validation, fixed epochs, last kept (final.pt)
     checkpoint_minutes: float = 15.0  # how often to save last.pt (not part of the setting)
 
 
@@ -90,7 +93,11 @@ def change_agreement(predicted: np.ndarray, true: np.ndarray, table: pd.DataFram
 
 def training_tables(config: Config) -> dict[str, pd.DataFrame]:
     """Training and held-out scans: the fixed split, or a cross-validation fold."""
-    if config.fold is None:
+    if config.all_data and config.fold is not None:
+        raise SystemExit("all_data and fold exclude each other")
+    if config.all_data:  # final model: nothing held out
+        tables = {"train": scan_table("ADNI", ("train", "validation"))}
+    elif config.fold is None:
         tables = {split: scan_table("ADNI", (split,)) for split in ("train", "validation")}
     else:
         pool = scan_table("ADNI", ("train", "validation"))
@@ -181,13 +188,16 @@ def run(config: Config, out_dir: Path) -> None:
     device = "cuda"
     out_dir.mkdir(parents=True, exist_ok=True)
     last = out_dir / LAST
-    if (out_dir / "predictions_validation.csv").exists() and not last.exists():
+    finished = out_dir / ("final.pt" if config.all_data else "predictions_validation.csv")
+    if finished.exists() and not last.exists():
         raise SystemExit(f"{out_dir} holds a finished run; use a new run name.")
     workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
 
     tables = training_tables(config)
-    print(f"training on {tables['train']['ID'].nunique()} participants, selecting on "
-          f"{tables['validation']['ID'].nunique()}", flush=True)
+    held_out = "validation" in tables  # False for the final model (all_data): no selection
+    print(f"training on {tables['train']['ID'].nunique()} participants, "
+          + (f"selecting on {tables['validation']['ID'].nunique()}" if held_out else
+             f"nothing held out: {config.epochs} epochs, last kept"), flush=True)
     start = time.time()
     volumes = {split: load_volumes(list(table["raw_path"]), workers) for split, table in tables.items()}
     print(f"loaded {sum(len(v) for v in volumes.values())} scans in {time.time() - start:.0f} s", flush=True)
@@ -217,10 +227,11 @@ def run(config: Config, out_dir: Path) -> None:
     participants = with_followup(tables["train"])
     difference_sd = torch.tensor(np.std([standardised_train[rows[-1]] - standardised_train[rows[0]]
                                          for rows in participants], axis=0), device=device)
-    first_last = np.array([[rows[0], rows[-1]] for rows in with_followup(tables["validation"])],
-                          dtype=int).reshape(-1, 2)
-    validation_change = torch.tensor((targets["validation"][first_last[:, 1]] - targets["validation"][
-        first_last[:, 0]]) / sd, device=device) / difference_sd
+    if held_out:
+        first_last = np.array([[rows[0], rows[-1]] for rows in with_followup(tables["validation"])],
+                              dtype=int).reshape(-1, 2)
+        validation_change = torch.tensor((targets["validation"][first_last[:, 1]] - targets["validation"][
+            first_last[:, 0]]) / sd, device=device) / difference_sd
     pairs, pair_loader = None, None
     if config.pair_weight > 0:
         pairs = PairDataset(volumes["train"], standardised_train, participants)
@@ -266,7 +277,7 @@ def run(config: Config, out_dir: Path) -> None:
     # Validation predictions after every epoch (epochs x scans x regions), so measures that are
     # not used for selection, such as change agreement, can be followed over training.
     by_epoch_path = out_dir / "validation_by_epoch.npy"
-    by_epoch = list(np.load(by_epoch_path)[:done]) if done else []
+    by_epoch = list(np.load(by_epoch_path)[:done]) if done and held_out else []
     last_saved = time.time()
 
     for epoch in range(done + 1, config.epochs + 1):
@@ -313,6 +324,14 @@ def run(config: Config, out_dir: Path) -> None:
             optimizer.step()
             scheduler.step()
         train_seconds = time.time() - start
+        if not held_out:  # final model: training loss only
+            history.append({"epoch": epoch, "train_loss": np.mean(losses)})
+            pd.DataFrame(history).to_csv(out_dir / "history.csv", index=False)
+            print(f"epoch {epoch}: train loss {np.mean(losses):.4f}, {train_seconds:.0f} s", flush=True)
+            if time.time() - last_saved > config.checkpoint_minutes * 60 and epoch < config.epochs:
+                save_checkpoint(last, model, optimizer, scheduler, config, epoch, best, history)
+                last_saved = time.time()
+            continue
 
         predicted, validation_loss = _predict(model, loaders["validation"], loss_fn, device)
         errors = validation_errors(predicted * sd + mean, targets["validation"])
@@ -348,12 +367,17 @@ def run(config: Config, out_dir: Path) -> None:
         if time.time() - last_saved > config.checkpoint_minutes * 60 and epoch < config.epochs:
             save_checkpoint(last, model, optimizer, scheduler, config, epoch, best, history)
             last_saved = time.time()
+    if not held_out:
+        torch.save({"model": model.state_dict(), "mean": mean, "sd": sd, "epoch": config.epochs,
+                    "config": asdict(config)}, out_dir / "final.pt")
+        last.unlink(missing_ok=True)
+        return
     print(f"best validation MAE (trained regions): {best:.4f}", flush=True)
 
     # Predictions of the selected model for the held-out scans; IDs first (derived folder only)
     model.load_state_dict(torch.load(out_dir / "best.pt", map_location=device, weights_only=False)["model"])
     predicted, _ = _predict(model, loaders["validation"], loss_fn, device)
-    held_out = tables["validation"][["ID", "scan_date"]]
-    pd.concat([held_out, pd.DataFrame(predicted * sd + mean, columns=REGIONS)], axis=1).to_csv(
+    keys = tables["validation"][["ID", "scan_date"]]
+    pd.concat([keys, pd.DataFrame(predicted * sd + mean, columns=REGIONS)], axis=1).to_csv(
         out_dir / "predictions_validation.csv", index=False)
     last.unlink(missing_ok=True)  # training finished: only best.pt is kept

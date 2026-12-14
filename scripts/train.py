@@ -39,6 +39,8 @@ parser.add_argument("--weight-decay", type=float, default=Config.weight_decay)
 parser.add_argument("--augment-strength", type=float, default=Config.augment_strength)
 parser.add_argument("--max-scans", type=int, default=None)
 parser.add_argument("--fold", type=int, default=None, help="cross-validation fold to hold out (0-4)")
+parser.add_argument("--all-data", action="store_true",
+                    help="final model: train on all ADNI train + validation, fixed epochs, keep the last (final.pt)")
 parser.add_argument("--checkpoint-minutes", type=float, default=Config.checkpoint_minutes)
 parser.add_argument("--pretrained", default=None, help="path to pretrained weights (MedicalNet for resnet18, 3DINO for vit3dino)")
 args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_run.sh passes first
@@ -49,7 +51,7 @@ config = Config(run_name=args.run_name, arch=args.arch, epochs=args.epochs, batc
                 pair_weight=args.pair_weight, readout=args.readout,
                 held_out_regions=tuple(args.held_out_regions), union_queries=args.union_queries,
                 augment_strength=args.augment_strength, max_scans=args.max_scans,
-                pretrained=args.pretrained, fold=args.fold,
+                pretrained=args.pretrained, fold=args.fold, all_data=args.all_data,
                 checkpoint_minutes=args.checkpoint_minutes)
 run_dir = derived_dir() / "runs" / config.run_name
 if config.fold is not None:
