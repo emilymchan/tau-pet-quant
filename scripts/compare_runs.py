@@ -28,6 +28,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--runs", nargs="+", required=True, help="the difference is last minus first")
 parser.add_argument("--split", default="validation", choices=["validation", "cv", "test", "a4"])
 parser.add_argument("--draws", type=int, default=2000)
+parser.add_argument("--keep", help="CSV of ID, scan_date: only these scans (sensitivity analyses)")
 args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_run.sh passes first
 
 runs_dir = derived_dir() / "runs"
@@ -36,6 +37,10 @@ if args.split == "a4":
     table = scan_table("A4")
 else:
     table = scan_table("ADNI", ("train", "validation") if args.split == "cv" else (args.split,))
+full_size = len(table)
+if args.keep:
+    keep = pd.read_csv(args.keep, dtype={"ID": str}, parse_dates=["scan_date"])[["ID", "scan_date"]]
+    table = table.merge(keep, on=["ID", "scan_date"]).reset_index(drop=True)
 columns = [*REGIONS, *COMPOSITES]
 position = {column: i for i, column in enumerate(columns)}
 meta = position["temporal_meta"]
@@ -57,7 +62,7 @@ for run in args.runs:
         raise SystemExit(f"{run}: found {len(files)} of {N_FOLDS} folds")
     saved = pd.concat([pd.read_csv(f, dtype={"ID": str}, parse_dates=["scan_date"]) for f in files])
     aligned = table[["ID", "scan_date"]].merge(saved, on=["ID", "scan_date"], how="left", validate="1:1")
-    if len(saved) != len(table) or aligned[REGIONS].isna().any().any():
+    if len(saved) != full_size or aligned[REGIONS].isna().any().any():
         raise SystemExit(f"{run}: saved predictions do not match the current scan table")
     predicted[run] = with_change(aligned)
 
@@ -96,7 +101,7 @@ if len(args.runs) > 1:
 low, high = draws.quantile(0.025), draws.quantile(0.975)  # NaN draws (e.g. no positives) are skipped
 report = pd.DataFrame({group: {name: f"{estimate[k]:.3f} [{low[k]:.3f}, {high[k]:.3f}]"
                                for name in names for k in [f"{group}|{name}"]} for group in groups})
-print(f"\n=== {args.split}: {len(table)} scans, {table['ID'].nunique()} participants "
+print(f"\n=== {args.split}{f' (only scans in {args.keep})' if args.keep else ''}: {len(table)} scans, {table['ID'].nunique()} participants "
       f"({len(true_change)} with 2+ scans); {args.draws} draws of participants; estimate [95% interval]")
 pd.set_option("display.width", 250)
 print(report.to_string(), flush=True)
