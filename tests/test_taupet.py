@@ -421,3 +421,20 @@ def test_unions_join_touching_regions_weighted_by_volume():
     assert members == {(0, 1), (1, 2), (0, 1, 2)}  # touching sets only, 2-3 regions
     row = weights[[tuple(np.flatnonzero(r)) == (0, 1) for r in weights]][0]
     assert np.allclose(row[:2], [0.4, 0.6])  # volume-weighted
+
+
+def test_predict_saves_spread_over_copies():
+    import torch
+
+    from taupet.data import REGIONS
+    from taupet.evaluation import predict
+
+    model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.LazyLinear(len(REGIONS))).eval()
+    volumes = np.random.default_rng(0).random((3, 24, 24, 16)).astype(np.float16)
+    mean, sd = np.ones(len(REGIONS)), np.full(len(REGIONS), 0.1)
+    plain = predict(model, mean, sd, volumes, "cpu")
+    averaged = predict(model, mean, sd, volumes, "cpu", copies=3)
+    assert list(plain.columns) == REGIONS
+    spread = averaged[[f"sd_{c}" for c in [*REGIONS, *COMPOSITES]]]
+    assert len(averaged) == 3 and (spread.to_numpy() > 0).all()
+    assert not np.allclose(averaged[REGIONS], plain[REGIONS])  # copies change the average

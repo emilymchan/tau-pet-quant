@@ -24,6 +24,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--run-name", required=True)
 parser.add_argument("--split", default="validation", choices=["validation", "test", "a4"])
 parser.add_argument("--final", action="store_true", help="required for the ADNI test split and A4")
+parser.add_argument("--copies", type=int, default=0,
+                    help="average over this many augmented copies (8 for the main model); also saves their spread")
 args, _ = parser.parse_known_args()  # ignores the results folder slurm_direct_run.sh passes first
 if args.split != "validation" and not args.final:
     raise SystemExit(f"--split {args.split} is for final results only; add --final to confirm.")
@@ -31,12 +33,13 @@ if args.split != "validation" and not args.final:
 run_dir = derived_dir() / "runs" / args.run_name
 log_to(run_dir / f"evaluate_{args.split}.log")  # the job log is overwritten by the next evaluation
 workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
-model, mean, sd = load_model(str(run_dir / "best.pt"), "cuda")
+checkpoint = run_dir / "final.pt" if (run_dir / "final.pt").exists() else run_dir / "best.pt"  # final.pt: --all-data runs
+model, mean, sd = load_model(str(checkpoint), "cuda")
 pd.set_option("display.width", 160)
 
 
 def evaluate(table: pd.DataFrame, label: str) -> pd.DataFrame:
-    predicted = predict(model, mean, sd, load_volumes(list(table["raw_path"]), workers), "cuda")
+    predicted = predict(model, mean, sd, load_volumes(list(table["raw_path"]), workers), "cuda", copies=args.copies)
     results = agreement_table(predicted, table)
     summary = pd.concat([results.loc[REGIONS].mean().rename("all regions (mean)"), results.loc[list(COMPOSITES)].T], axis=1).T
     print(f"\n=== {label}: {len(table)} scans, {table['ID'].nunique()} participants")

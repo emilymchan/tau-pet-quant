@@ -100,7 +100,9 @@ def predict(model: torch.nn.Module, mean: np.ndarray, sd: np.ndarray, volumes: n
 
     With copies > 0, each scan's prediction is the average over the scan itself and that many
     randomly augmented copies (the training augmentation: small rotations and shifts, smoothing,
-    intensity scaling, noise), so errors that depend on these details partly average out.
+    intensity scaling, noise), so errors that depend on these details partly average out. Then
+    ``sd_<name>`` columns also hold the SD over the copies (scan included) for each region and
+    composite: the uncertainty score of protocol 6.6.
     """
     loader = torch.utils.data.DataLoader(ScanDataset(volumes, np.zeros((len(volumes), len(REGIONS)))),
                                          batch_size=batch_size, num_workers=2)
@@ -110,5 +112,11 @@ def predict(model: torch.nn.Module, mean: np.ndarray, sd: np.ndarray, volumes: n
         for scans, _ in loader:
             scans = scans.to(device)
             batch = [model(scans).float()] + [model(augment(scans, generator)).float() for _ in range(copies)]
-            outputs.append(torch.stack(batch).mean(dim=0).cpu().numpy())
-    return pd.DataFrame(np.concatenate(outputs) * sd + mean, columns=REGIONS)
+            outputs.append(torch.stack(batch).cpu().numpy())
+    every = np.concatenate(outputs, axis=1) * sd + mean  # copies (scan first) x scans x regions
+    predicted = pd.DataFrame(every.mean(axis=0), columns=REGIONS)
+    if copies == 0:
+        return predicted
+    each = np.stack([add_composites(pd.DataFrame(copy, columns=REGIONS)).to_numpy() for copy in every])
+    spread = pd.DataFrame(each.std(axis=0, ddof=1), columns=[f"sd_{c}" for c in [*REGIONS, *COMPOSITES]])
+    return pd.concat([predicted, spread], axis=1)
